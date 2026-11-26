@@ -440,22 +440,27 @@ struct Session {
         if ((data.value.vt != (VT_ARRAY | VT_R8) && data.value.vt != (VT_ARRAY | VT_VARIANT)) ||
             !data.value.parray || SafeArrayGetDim(data.value.parray) != 1)
             throw std::runtime_error("invalid SIMNRA spectrum array");
+        const bool variants = data.value.vt == (VT_ARRAY | VT_VARIANT);
+        if (SafeArrayGetElemsize(data.value.parray) !=
+            (variants ? sizeof(VARIANT) : sizeof(double)))
+            throw std::runtime_error("invalid SIMNRA spectrum element size");
         LONG lo, hi;
         checked(SafeArrayGetLBound(data.value.parray, 1, &lo));
         checked(SafeArrayGetUBound(data.value.parray, 1, &hi));
         if (hi < lo || static_cast<long long>(hi) - lo > 1000000)
             throw std::runtime_error("invalid SIMNRA spectrum length");
-        out.resize(static_cast<std::size_t>(hi - lo + 1));
-        for (LONG i = lo; i <= hi; ++i) {
+        out.resize(static_cast<std::size_t>(static_cast<long long>(hi) - lo + 1));
+        for (std::size_t offset = 0; offset < out.size(); ++offset) {
+            LONG i = static_cast<LONG>(static_cast<long long>(lo) + offset);
             double value;
-            if (data.value.vt == (VT_ARRAY | VT_R8))
+            if (!variants)
                 checked(SafeArrayGetElement(data.value.parray, &i, &value));
             else {
                 Value v;
                 checked(SafeArrayGetElement(data.value.parray, &i, &v.value));
                 value = v.number();
             }
-            out[i - lo] = value;
+            out[offset] = value;
         }
         core::validate_counts(out);
     }
