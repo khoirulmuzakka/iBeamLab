@@ -63,7 +63,7 @@ def validate_onnx_contract(graph, metadata):
 
 
 def export_package(model, example, metadata, destination, *, opset=17, verify=True,
-                   graph_exporter=None):
+                   graph_exporter=None, cpu_graph_exporter=None):
     """Export a CPU PyTorch model and its scientific contract to a new .ibm file.
 
     Parameters
@@ -86,6 +86,11 @@ def export_package(model, example, metadata, destination, *, opset=17, verify=Tr
     graph_exporter : callable(model, example, path, options), optional
         Architecture-specific exporter that writes the ONNX graph. Required for
         layer-sequence models so the layer computation is truly dynamic.
+
+    cpu_graph_exporter : callable(model, example, path, options), optional
+        Export an equivalent CPU-only graph with the same scientific tensor contract.
+        The package stores both graphs. Numerical verification runs both variants
+        when verify=True. Architecture-specific tiling belongs in this callback.
 
     Returns
     -------
@@ -162,15 +167,30 @@ def export_package(model, example, metadata, destination, *, opset=17, verify=Tr
             graph = onnx.load(path, load_external_data=False)
             validate_onnx_contract(graph, metadata)
             package = Package.from_onnx(path, metadata)
+            if cpu_graph_exporter is not None:
+                cpu_path = Path(directory) / 'cpu_tiled.onnx'
+                with torch.no_grad():
+                    cpu_graph_exporter(model, example, cpu_path, options)
+                validate_onnx_contract(onnx.load(cpu_path, load_external_data=False), metadata)
+                package.set_cpu_tiled_graph(cpu_path)
             if verify:
-                np.testing.assert_allclose(run_graph(package, np.ascontiguousarray(example.detach().numpy())),
+                default_options = engine().InferenceOptions()
+                default_options.graph_variant = engine().GraphVariant.DEFAULT
+                np.testing.assert_allclose(run_graph(package, np.ascontiguousarray(example.detach().numpy()), default_options),
                                            expected, rtol=1e-4, atol=1e-5)
                 # Check a second batch size to detect fixed-batch tracing.
                 second = example[:1].repeat((3,) + (1,) * (example.ndim - 1))
                 with torch.no_grad():
                     expected_second = model(second).detach().numpy()
-                np.testing.assert_allclose(run_graph(package, second.numpy()), expected_second,
+                np.testing.assert_allclose(run_graph(package, second.numpy(), default_options), expected_second,
                                            rtol=1e-4, atol=1e-5)
+                if cpu_graph_exporter is not None:
+                    cpu_options = engine().InferenceOptions()
+                    cpu_options.graph_variant = engine().GraphVariant.CPU_TILED
+                    for value, target in ((example.detach().numpy(), expected),
+                                          (second.numpy(), expected_second)):
+                        np.testing.assert_allclose(run_graph(package, np.ascontiguousarray(value), cpu_options),
+                                                   target, rtol=1e-4, atol=1e-5)
             package.write(destination)
             return PythonPackage(package) if wrapped else package
     finally:

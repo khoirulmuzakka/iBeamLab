@@ -385,6 +385,33 @@ class SurrogateTests(unittest.TestCase):
                     with self.assertRaisesRegex(ibl.InferenceError, "dynamic batch and layer"):
                         ibl.ForwardModel(invalid)
 
+    def test_cpu_tiled_export_multiple_detectors(self):
+        import onnx
+        import onnxruntime as ort
+        from examples.ibeamnet.onnx_export import export_graph, cpu_tiled_graph
+        for refinement in (0, 4):
+            network = RecurrentSurrogate(["Si", "O"], [8, 11], hidden_size=8,
+                ad_embedding_size=4, contribution_size=8, decoder_hidden_sizes=[8],
+                refiner_channels=refinement, refiner_kernel=3).eval()
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "default.onnx"
+                export_graph(network, None, path, dict(input_names=["inputs"],
+                    output_names=["outputs"], opset_version=17))
+                original = onnx.load(path)
+                candidate = cpu_tiled_graph(original, network.spectra_channels)
+                self.assertEqual(sum(n.op_type == "Scan" for n in candidate.graph.node),
+                                 2 if refinement else 0)
+                self.assertEqual([x.SerializeToString() for x in original.graph.initializer],
+                                 [x.SerializeToString() for x in candidate.graph.initializer])
+                opts = ort.SessionOptions(); opts.intra_op_num_threads = 1
+                first = ort.InferenceSession(original.SerializeToString(), opts)
+                second = ort.InferenceSession(candidate.SerializeToString(), opts)
+                for batch, layers in ((1, 1), (3, 8), (7, 13)):
+                    values = torch.rand(batch, layers, 2).numpy()
+                    values[-1] = 0
+                    np.testing.assert_allclose(first.run(None, {"inputs": values})[0],
+                        second.run(None, {"inputs": values})[0], rtol=1e-5, atol=1e-6)
+
     def test_batched_gru_preserves_weights_predictions_and_gradients(self):
         from examples.ibeamnet.benchmark_forward import reference_forward
         optimized = RecurrentSurrogate(["Si", "O"], [8], hidden_size=8,

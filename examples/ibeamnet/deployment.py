@@ -11,7 +11,7 @@ from .data import digest, reference_from_dict, write_json, model_isotope_composi
 from .validation import validate_checkpoint_contract, validate_pileup
 from .workflow import load_cache
 from .training import load_checkpoint, make_model
-from .onnx_export import export_graph
+from .onnx_export import export_graph, cpu_tiled_graph
 
 
 def detector_export_settings(manifest, settings):
@@ -140,7 +140,7 @@ def build_export_metadata(manifest, settings, *, provenance=""):
 
 
 def export(config, checkpoint=None):
-    """Verify variable layer/batch counts before publishing one format-1 package.
+    """Verify variable layer/batch counts before publishing one package with optional CPU execution graph.
 
     Graph inputs are scaled AD. Runtime packing and metadata apply physical
     conversion and scaling exactly once. Training counts are provenance only.
@@ -182,6 +182,14 @@ def export(config, checkpoint=None):
         options.intra_op_num_threads = 1
         session = ort.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
         package = ibl.Package.from_onnx(graph, metadata)
+        cpu_session = None
+        if config["export"].get("cpu_tiled_graph", True):
+            cpu_graph = Path(directory) / "cpu_tiled.onnx"
+            cpu_variant = cpu_tiled_graph(onnx.load(graph), network.spectra_channels)
+            validate_onnx_contract(cpu_variant, metadata)
+            onnx.save(cpu_variant, cpu_graph)
+            package.set_cpu_tiled_graph(cpu_graph)
+            cpu_session = ort.InferenceSession(str(cpu_graph), options, providers=["CPUExecutionProvider"])
         native = ibl.ForwardModel(package) if config["export"]["verify_native"] else None
         rng = np.random.default_rng(42)
         for count in sorted({1, 2, 8, 17, manifest["maximum_layers"] + 3}):
@@ -197,6 +205,9 @@ def export(config, checkpoint=None):
                 # Match native reference parity tolerance: float32 recurrent
                 # accumulation differs slightly between PyTorch and ORT kernels.
                 np.testing.assert_allclose(actual, expected, rtol=2e-4, atol=1e-5)
+                if cpu_session:
+                    cpu_actual = cpu_session.run(None, {"inputs": scaled})[0]
+                    np.testing.assert_allclose(cpu_actual, expected, rtol=2e-4, atol=1e-5)
                 if native:
                     from ibeamlab._engine import engine
                     np.testing.assert_allclose(engine().run_graph(package.to_core(), scaled), expected, rtol=2e-4, atol=1e-5)
@@ -223,10 +234,13 @@ def export(config, checkpoint=None):
         with torch.no_grad():
             np.testing.assert_allclose(session.run(None, {"inputs": empty})[0],
                                        network(torch.from_numpy(empty)).numpy(), rtol=2e-4, atol=1e-5)
+        if cpu_session:
+            np.testing.assert_allclose(cpu_session.run(None, {"inputs": empty})[0],
+                                       session.run(None, {"inputs": empty})[0], rtol=2e-4, atol=1e-5)
         output.mkdir(parents=True, exist_ok=False)
         package.write(output / "forward.ibm")
     write_json(output / "manifest.json", {"format": "ibeamlab.forward-export", "format_version": 1,
-        "architecture": "RecurrentSurrogate", "ad_input_factor": factor, "package": "forward.ibm",
+        "architecture": "RecurrentSurrogate", "graph_variants": ["default", "cpu_tiled"] if package.has_cpu_tiled_graph else ["default"], "ad_input_factor": factor, "package": "forward.ibm",
         "training_layer_counts": trained_counts, "native_verified": native is not None,
         "checkpoint_sha256": digest(checkpoint), "pileup": pileup_settings,
         "graph_parity_tolerance": {"rtol": 2e-4, "atol": 1e-5},

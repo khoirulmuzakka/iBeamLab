@@ -1306,7 +1306,11 @@ an existing destination. Independent immutable-file loads own separate storage.)
 Does not initialize ONNX. Invalid/unavailable files raise native exceptions.)ibdoc")
         .def_static("from_onnx", &model::Package::from_onnx, R"ibdoc(Read a standalone graph and associate validated native ModelMetadata.
 Resolves default isotope assumptions explicitly; does not execute the graph.)ibdoc")
-        .def("write", &model::Package::write, R"ibdoc(Publish a new checksummed format-1 package.
+        .def("set_cpu_tiled_graph", &model::Package::set_cpu_tiled_graph, py::arg("path"),
+             "Attach an equivalent CPU-only graph; graph execution is validated at inference.")
+        .def_property_readonly("has_cpu_tiled_graph", [](const model::Package &p) { return !p.cpu_tiled_graph.empty(); })
+        .def("clear_cpu_tiled_graph", [](model::Package &p) { p.cpu_tiled_graph.clear(); })
+        .def("write", &model::Package::write, R"ibdoc(Publish a new checksummed package (format 1 or 2).
 The parent directory must exist; an existing destination is rejected.)ibdoc") FIELD(model::Package, metadata);
     py::enum_<inference::ExecutionProvider>(m, "ExecutionProvider", R"ibdoc(Choose the native ONNX provider.
 
@@ -1316,6 +1320,10 @@ CPU selects CPU execution. CUDA requires a GPU-enabled native build and
 working compatible device/runtime libraries.)ibdoc")
         .value("CPU", inference::ExecutionProvider::Cpu)
         .value("CUDA", inference::ExecutionProvider::Cuda);
+    py::enum_<inference::GraphVariant>(m, "GraphVariant")
+        .value("AUTO", inference::GraphVariant::Auto)
+        .value("DEFAULT", inference::GraphVariant::Default)
+        .value("CPU_TILED", inference::GraphVariant::CpuTiled);
     py::class_<inference::InferenceOptions>(m, "InferenceOptions", R"ibdoc(Native per-session execution settings.
 
 Attributes
@@ -1334,6 +1342,8 @@ allow_tf32 : bool
     Allow TensorFloat-32 CUDA operations.
 apply_pileup : bool
     Enable declared forward pileup operations.
+graph_variant : GraphVariant
+    AUTO selects an optional CPU graph only with CPU and one intra-op thread.
 
 Notes
 -----
@@ -1343,6 +1353,7 @@ These settings do not change the model scientific contract.)ibdoc")
             FIELD(inference::InferenceOptions, device_id) FIELD(inference::InferenceOptions, intra_op_threads)
                 FIELD(inference::InferenceOptions, inter_op_threads) FIELD(inference::InferenceOptions, enable_graph_optimizations)
                     FIELD(inference::InferenceOptions, allow_tf32) FIELD(inference::InferenceOptions, apply_pileup)
+                    FIELD(inference::InferenceOptions, graph_variant)
         .def("validate", &inference::InferenceOptions::validate, R"ibdoc(Validate provider enumeration, nonnegative device and positive thread counts.
 Does not initialize a device; raises ValueError for invalid scalar options.)ibdoc");
     m.def("available_execution_providers", &inference::available_execution_providers, R"ibdoc(Return provider names exposed by this native runtime.

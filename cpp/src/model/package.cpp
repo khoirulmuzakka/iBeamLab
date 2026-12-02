@@ -336,7 +336,8 @@ ModelMetadata decode(detail::Decoder &d) {
 } // namespace
 void Package::validate() const {
     metadata.validate();
-    if (graph.empty() || graph.size() > detail::max_payload - 1024)
+    if (graph.empty() || graph.size() > detail::max_payload - 1024 ||
+        cpu_tiled_graph.size() > detail::max_payload - 1024 - graph.size())
         throw std::invalid_argument("invalid graph size");
 }
 Package Package::from_onnx(const std::filesystem::path &path, ModelMetadata metadata) {
@@ -373,6 +374,13 @@ Package Package::from_onnx(const std::filesystem::path &path, ModelMetadata meta
     p.validate();
     return p;
 }
+void Package::set_cpu_tiled_graph(const std::filesystem::path &path) {
+    validate();
+    auto candidate = from_onnx(path, metadata);
+    if (candidate.graph.size() > detail::max_payload - 1024 - graph.size())
+        throw std::invalid_argument("combined graph size exceeds package limit");
+    cpu_tiled_graph = std::move(candidate.graph);
+}
 void Package::write(const std::filesystem::path &path) const {
     validate();
     if (std::filesystem::exists(path))
@@ -381,9 +389,13 @@ void Package::write(const std::filesystem::path &path) const {
     encode(e, metadata);
     e.integer(graph.size());
     e.bytes.insert(e.bytes.end(), graph.begin(), graph.end());
+    if (!cpu_tiled_graph.empty()) {
+        e.integer(cpu_tiled_graph.size());
+        e.bytes.insert(e.bytes.end(), cpu_tiled_graph.begin(), cpu_tiled_graph.end());
+    }
     auto temp = path;
     temp += ".tmp";
-    detail::write_envelope(temp, "IBMODEL1", e);
+    detail::write_envelope(temp, cpu_tiled_graph.empty() ? "IBMODEL1" : "IBMODEL2", e);
     try {
         std::filesystem::rename(temp, path);
     } catch (...) {
@@ -393,14 +405,27 @@ void Package::write(const std::filesystem::path &path) const {
     }
 }
 Package Package::open(const std::filesystem::path &path) {
-    auto bytes = detail::read_envelope(path, "IBMODEL1");
+    std::ifstream file(path, std::ios::binary);
+    std::array<char, 8> tag{};
+    if (!file.read(tag.data(), tag.size())) throw std::runtime_error("invalid package header");
+    const std::string_view magic(tag.data(), tag.size());
+    if (magic != "IBMODEL1" && magic != "IBMODEL2")
+        throw std::runtime_error("unsupported model package format or version");
+    auto bytes = detail::read_envelope(path, magic);
     detail::Decoder d{bytes};
     Package p;
     p.metadata = decode(d);
-    auto size = d.count(detail::max_payload);
-    if (size != bytes.size() - d.offset)
-        throw std::runtime_error("graph payload size mismatch");
-    p.graph.assign(bytes.begin() + static_cast<std::ptrdiff_t>(d.offset), bytes.end());
+    auto read_graph = [&](std::vector<std::byte> &destination) {
+        const auto size = d.count(detail::max_payload);
+        if (!size || size > bytes.size() - d.offset)
+            throw std::runtime_error("graph payload size mismatch");
+        destination.assign(bytes.begin() + static_cast<std::ptrdiff_t>(d.offset),
+                           bytes.begin() + static_cast<std::ptrdiff_t>(d.offset + size));
+        d.offset += size;
+    };
+    read_graph(p.graph);
+    if (magic == "IBMODEL2") read_graph(p.cpu_tiled_graph);
+    d.finish();
     p.validate();
     return p;
 }

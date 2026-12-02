@@ -32,10 +32,38 @@ explicitly. Readers hold one bounded shard and reuse a caller's record buffers.
 
 ## Model packages
 
-A `.ibm` envelope uses magic `IBMODEL1`; the scientific package format remains
-**1**. Its payload begins with the text `ibeamlab.model` and uint64 `1`,
+A single-graph `.ibm` envelope uses magic `IBMODEL1`; optional CPU graph variants
+use `IBMODEL2`. Both share the scientific metadata schema version **1**.
+The metadata payload begins with the text `ibeamlab.model` and uint64 `1`,
 then direction (forward=0, inverse=1). Previous development layouts are rejected;
 export existing weights again with the staged contract. Experimental setup encoding includes explicit detector geometry.
+
+Format 1 stores metadata followed by uint64 graph length and the default ONNX
+bytes. Format 2 adds uint64 CPU graph length and the CPU ONNX bytes after that
+same default graph. All lengths are bounded by the shared 512 MiB envelope limit,
+and the checksum covers metadata and both graphs. Readers reject trailing data,
+truncated or empty graph payloads. Writers emit format 1 when no CPU variant is
+present. New readers accept both formats; older readers cannot read format 2.
+The variants share tensor names, shapes, transforms, and scientific metadata;
+numerical equivalence is the exporter's responsibility. Runtime session creation
+validates the selected graph's tensor contract.
+
+`InferenceOptions.graph_variant` accepts `Auto`, `Default`, or `CpuTiled`.
+`Auto` uses an available CPU graph only for CPU execution with one intra-op
+thread; CUDA, multithread CPU sessions, and single-graph packages use the default
+graph. Explicit `CpuTiled` rejects CUDA, multiple intra-op threads, or a missing
+variant. Selection never changes the requested thread count. `model.options()`
+reports the resolved variant. C++ consumers must rebuild against the updated
+headers/library: added package/options fields change the C++ ABI.
+
+Python uses `graph_variant="auto"`, `"default"`, or `"cpu_tiled"`.
+`Package.set_cpu_tiled_graph(path)` attaches a graph; `has_cpu_tiled_graph` reports
+its presence and `clear_cpu_tiled_graph()` removes it. `export_package` accepts
+an optional `cpu_graph_exporter` callback, validates both tensor contracts, and
+compares both variants with PyTorch when verification is enabled. No architecture
+or channel counts are hardcoded in native inference. The iBeamNet example owns
+its refiner tiling rewrite and exports both graphs by default; set
+`export.cpu_tiled_graph=False` for its original single-graph export.
 
 The logical execution order is:
 
@@ -152,7 +180,7 @@ Layer input schemas accept optional `isotope_compositions` keyed by element.
 Omitted assumptions resolve to the framework natural mixture during construction.
 Export writes every assumption explicitly; loading never substitutes new natural
 fractions for stored fractions. Fixed-parameter packages likewise freeze their
-reference sample's compositions. The package contract remains format 1; packages
+reference sample's compositions. The scientific metadata contract remains version 1; packages
 from earlier development layouts must be exported again from their weights.
 
 Inference compares isotope identities and fractions independently of ordering.

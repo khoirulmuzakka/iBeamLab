@@ -29,6 +29,11 @@ class InferenceOptions:
         When False, skip declared forward Pileup operations while retaining all
         other preparation. Does not add a missing operation or alter inverse inference.
 
+    graph_variant : {"auto", "default", "cpu_tiled"}, default="auto"
+        Auto selects an available CPU graph for single-thread CPU execution.
+        CUDA and multithread CPU sessions use the default graph. Explicit cpu_tiled
+        requires CPU, one intra-op thread, and an available variant.
+
     Notes
     -----
     A failed CUDA request raises an error instead of creating a CPU-only session.
@@ -42,6 +47,7 @@ class InferenceOptions:
     enable_graph_optimizations: bool = True
     allow_tf32: bool = False
     apply_pileup: bool = True
+    graph_variant: Literal["auto", "default", "cpu_tiled"] = "auto"
 
     def to_core(self) -> core.InferenceOptions:
         """Convert this description to an owning native value.
@@ -64,8 +70,13 @@ class InferenceOptions:
         for name in ("enable_graph_optimizations", "allow_tf32", "apply_pileup"):
             if type(getattr(self, name)) is not bool:
                 raise ValidationError(f"InferenceOptions.{name} must be boolean")
+        if self.graph_variant not in ("auto", "default", "cpu_tiled"):
+            raise ValidationError("InferenceOptions.graph_variant must be 'auto', 'default', or 'cpu_tiled'")
         bindings = engine()
         value = bindings.InferenceOptions()
+        value.graph_variant = {"auto": bindings.GraphVariant.AUTO,
+                               "default": bindings.GraphVariant.DEFAULT,
+                               "cpu_tiled": bindings.GraphVariant.CPU_TILED}[self.graph_variant]
         value.execution_provider = bindings.ExecutionProvider.CUDA if self.execution_provider == "cuda" else bindings.ExecutionProvider.CPU
         for name in ("device_id", "intra_op_threads", "inter_op_threads", "enable_graph_optimizations", "allow_tf32", "apply_pileup"):
             try:
@@ -94,7 +105,9 @@ class InferenceOptions:
         """
         return cls("cuda" if value.execution_provider == engine().ExecutionProvider.CUDA else "cpu",
                    value.device_id, value.intra_op_threads, value.inter_op_threads,
-                   value.enable_graph_optimizations, value.allow_tf32, value.apply_pileup)
+                   value.enable_graph_optimizations, value.allow_tf32, value.apply_pileup,
+                   {engine().GraphVariant.AUTO: "auto", engine().GraphVariant.DEFAULT: "default",
+                    engine().GraphVariant.CPU_TILED: "cpu_tiled"}[value.graph_variant])
 
 
 def available_execution_providers() -> list[str]:

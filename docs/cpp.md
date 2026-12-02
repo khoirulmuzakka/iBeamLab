@@ -127,6 +127,15 @@ ibeamlab::inference::ForwardModel model(std::move(package), options);
 model.predict(experiment, reusable_output);
 ```
 
+`InferenceOptions::graph_variant` defaults to `GraphVariant::Auto`. It selects
+an optional CPU graph only for CPU execution with one intra-op thread. CUDA and
+multithread CPU sessions use the default graph. `model.options().graph_variant`
+reports the resolved variant. Set `GraphVariant::Default` to force the original
+or `GraphVariant::CpuTiled` to require the optional CPU graph; incompatible
+providers/thread counts or missing variants throw. Existing single-graph files
+continue to work. Rebuild consumers against the new headers and library because
+package/options layouts have changed; replacing only the DLL is insufficient.
+
 Use `ExecutionProvider::Cpu` for CPU inference. `available_execution_providers()`
 reports the build/runtime capabilities; session creation checks the actual GPU
 and dependency availability. Invalid/unavailable CUDA requests fail explicitly.

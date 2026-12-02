@@ -220,6 +220,12 @@ class ModelTests(unittest.TestCase):
             path = Path(tmp) / "trained.ibm"
             package = ibl.export_package(model, torch.from_numpy(inputs[:2]), metadata, path)
             self.assertIsInstance(package, ibl.Package)
+            def cpu_exporter(network, example, path, options):
+                torch.onnx.export(network, example, path, **options)
+            both = ibl.export_package(model, torch.from_numpy(inputs[:2]), metadata,
+                Path(tmp) / "both.ibm", cpu_graph_exporter=cpu_exporter)
+            self.assertTrue(both.has_cpu_tiled_graph)
+            self.assertEqual(ibl.ForwardModel(both).options.graph_variant, "cpu_tiled")
             expected = model(torch.ones(1, 1)).detach().numpy()[0]
             np.testing.assert_allclose(ibl.ForwardModel(package).predict(x)["RBS"].counts, expected, rtol=1e-4)
             with self.assertRaises(FileExistsError):

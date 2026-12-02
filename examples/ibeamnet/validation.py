@@ -177,6 +177,8 @@ def validate_config(config):
     export = required(config, "export", "config")
     if type(required(export, "verify_native", "export")) is not bool:
         raise ValueError("export.verify_native must be boolean")
+    if type(export.get("cpu_tiled_graph", True)) is not bool:
+        raise ValueError("export.cpu_tiled_graph must be boolean")
     integer(required(export, "opset", "export"), "export.opset", minimum=17)
     validate_pileup(export.get("pileup", {}), config["spectra"])
 

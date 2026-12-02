@@ -87,6 +87,15 @@ print(model.options)
 print(ibl.available_execution_providers())
 ```
 
+Packages may include an equivalent CPU-only graph alongside the default graph.
+With `graph_variant="auto"` (the default), a single-thread CPU session selects
+that optional graph; CUDA and multithread CPU sessions use the default graph.
+`model.options.graph_variant` reports the resolved selection. Use
+`graph_variant="default"` to force the original graph, or `"cpu_tiled"` to require
+the CPU variant (CPU provider, one intra-op thread, and an available variant).
+Older single-graph packages continue to work. Thread counts are never changed
+implicitly. See [model-format.md](model-format.md) for export and format details.
+
 The default provider is `cpu`. CUDA requires a CUDA-enabled native build and
 working runtime dependencies. An unavailable CUDA provider or invalid GPU ID
 raises an error; it does not silently create a CPU-only session. CPU shape/control

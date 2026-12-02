@@ -50,7 +50,8 @@ struct Session::Impl {
 #endif
         }
         try {
-            session = Ort::Session(environment, p.graph.data(), p.graph.size(), options);
+            const auto &graph = tuning.graph_variant == GraphVariant::CpuTiled ? p.cpu_tiled_graph : p.graph;
+            session = Ort::Session(environment, graph.data(), graph.size(), options);
         } catch (const Ort::Exception &error) {
             throw std::runtime_error("Cannot create ONNX " + provider_name + " session for device " +
                 std::to_string(tuning.device_id) + ": " + error.what());
@@ -85,7 +86,13 @@ struct Session::Impl {
 Session::Session(const model::Package &p, InferenceOptions tuning) : options_(tuning) {
     tuning.validate();
     p.validate();
-    impl_ = std::make_unique<Impl>(p, tuning);
+    if (options_.graph_variant == GraphVariant::Auto)
+        options_.graph_variant = tuning.execution_provider == ExecutionProvider::Cpu &&
+            tuning.intra_op_threads == 1 && !p.cpu_tiled_graph.empty()
+            ? GraphVariant::CpuTiled : GraphVariant::Default;
+    if (options_.graph_variant == GraphVariant::CpuTiled && p.cpu_tiled_graph.empty())
+        throw std::invalid_argument("package has no CPU tiled graph");
+    impl_ = std::make_unique<Impl>(p, options_);
 }
 Session::~Session() = default;
 void Session::run(std::span<const float> input, std::span<float> output, std::size_t batch,

@@ -6,6 +6,8 @@
 namespace ibeamlab::inference {
 /** @brief Requested ONNX execution backend; CUDA also permits CPU control/shape operators. */
 enum class ExecutionProvider { Cpu, Cuda };
+/** @brief Auto selects an available CPU variant only for single-thread CPU execution. */
+enum class GraphVariant { Auto, Default, CpuTiled };
 /** @brief Per-session execution tuning, independent of scientific package metadata.
  * A CUDA-enabled build can create both CPU and CUDA sessions. Requesting CUDA
  * never silently selects a CPU-only session if CUDA initialization fails.
@@ -18,6 +20,7 @@ struct IBEAMLAB_API InferenceOptions {
     bool enable_graph_optimizations = true;
     bool allow_tf32 = false; ///< CUDA only: opt in to reduced-mantissa tensor-core arithmetic.
     bool apply_pileup = true; ///< Forward only: apply declared Pileup steps; false skips them.
+    GraphVariant graph_variant = GraphVariant::Auto;
     /** @brief Reject unknown providers, negative devices and nonpositive thread counts. */
     void validate() const;
 };

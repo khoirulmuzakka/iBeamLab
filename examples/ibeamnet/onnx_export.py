@@ -100,3 +100,66 @@ def export_graph(network, example, path, options):
     result = h.make_model(graph, opset_imports=list(step.opset_import), ir_version=step.ir_version)
     onnx.checker.check_model(result, full_check=True)
     onnx.save(result, path)
+
+
+def _tile_refiner(model, head, width):
+    """Tile this example's independent spectral refiner along its batch axis."""
+    import copy
+    import onnx
+    from onnx import helper as h, TensorProto as T
+    nodes = list(model.graph.node)
+    indices = [i for i, node in enumerate(nodes)
+               if node.name.startswith(f"decode//heads.{head}/refiner/")]
+    if not indices:
+        return model
+    first, last = min(indices), max(indices)
+    if indices != list(range(first, last + 1)):
+        raise ValueError("Refiner nodes must be contiguous for CPU tiling")
+    body_nodes = copy.deepcopy(nodes[first:last + 1])
+    coarse, output = nodes[first + 1].input[0], body_nodes[-1].output[0]
+    prefix = f"cpu_tile{head}/"
+    names = {coarse: prefix + "input"}
+    for node in body_nodes:
+        names.update((value, prefix + value) for value in node.output)
+    for node in body_nodes:
+        node.name = prefix + node.name
+        for i, value in enumerate(node.input):
+            node.input[i] = names.get(value, value)
+        for i, value in enumerate(node.output):
+            node.output[i] = names[value]
+    body = h.make_graph(body_nodes, prefix + "refiner",
+        [h.make_tensor_value_info(names[coarse], T.FLOAT, [1, width])],
+        [h.make_tensor_value_info(names[output], T.FLOAT, [1, width])])
+    def constant(name, values):
+        return h.make_node("Constant", [], [prefix + name],
+            value=h.make_tensor(prefix + name, T.INT64, [len(values)], values))
+    # Tile size one needs neither batch padding nor cropping: Scan consumes
+    # [batch,1,channels] and emits the same shape before the final reshape.
+    replacement = [constant("tile_shape", [-1, 1, width]), constant("flat_shape", [-1, width]),
+        h.make_node("Reshape", [coarse, prefix + "tile_shape"], [prefix + "tiles"]),
+        h.make_node("Scan", [prefix + "tiles"], [prefix + "scan"], body=body, num_scan_inputs=1),
+        h.make_node("Reshape", [prefix + "scan", prefix + "flat_shape"], [output])]
+    del model.graph.node[:]
+    model.graph.node.extend(nodes[:first] + replacement + nodes[last + 1:])
+    onnx.checker.check_model(model, full_check=True)
+    return model
+
+
+def cpu_tiled_graph(graph, spectra_channels):
+    """Return a CPU-specific equivalent graph; learned tensors are unchanged.
+
+    This is specific to RecurrentSurrogate's decoder names and independent
+    convolutional refiners. Native inference has no architecture-specific logic.
+    """
+    import copy
+    result = copy.deepcopy(graph)
+    for head, width in enumerate(spectra_channels):
+        result = _tile_refiner(result, head, width)
+    return result
+
+
+def export_cpu_graph(network, example, path, options):
+    """export_package CPU callback; retain full decoder batches and tile refiners."""
+    import onnx
+    export_graph(network, example, path, options)
+    onnx.save(cpu_tiled_graph(onnx.load(path), network.spectra_channels), path)

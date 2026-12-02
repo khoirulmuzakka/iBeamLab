@@ -41,6 +41,54 @@ def inverse_package():
 
 
 class ProviderTests(unittest.TestCase):
+    def test_graph_variants_roundtrip_and_selection(self):
+        import onnx
+        package = forward_package()
+        self.assertFalse(package.has_cpu_tiled_graph)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            # A deliberately different graph proves actual selection, not just options reporting.
+            graph = onnx.load(FIXTURES / "forward.onnx")
+            output = graph.graph.output[0].name
+            for node in graph.graph.node:
+                for i, value in enumerate(node.output):
+                    if value == output:
+                        node.output[i] = "variant_unscaled"
+            graph.graph.node.extend([
+                onnx.helper.make_node("Constant", [], ["variant_factor"],
+                    value=onnx.helper.make_tensor("variant_factor", onnx.TensorProto.FLOAT, [], [2.])),
+                onnx.helper.make_node("Mul", ["variant_unscaled", "variant_factor"], [output])])
+            variant = path / "cpu.onnx"
+            onnx.save(graph, variant)
+            package.set_cpu_tiled_graph(variant)
+            package.write(path / "both.ibm")
+            self.assertEqual((path / "both.ibm").read_bytes()[:8], b"IBMODEL2")
+            loaded = ibl.Package.open(path / "both.ibm")
+            self.assertTrue(loaded.has_cpu_tiled_graph)
+            default = ibl.ForwardModel(loaded, options=ibl.InferenceOptions(graph_variant="default"))
+            auto = ibl.ForwardModel(loaded)
+            multi = ibl.ForwardModel(loaded, options=ibl.InferenceOptions(intra_op_threads=2))
+            self.assertEqual(auto.options.graph_variant, "cpu_tiled")
+            self.assertEqual(multi.options.graph_variant, "default")
+            expected = np.asarray(default.predict(reference())["RBS"].counts)
+            np.testing.assert_allclose(auto.predict(reference())["RBS"].counts, expected * 2)
+            np.testing.assert_allclose(multi.predict(reference())["RBS"].counts, expected)
+            if GPU:
+                gpu = ibl.ForwardModel(loaded, options=ibl.InferenceOptions(execution_provider="cuda"))
+                self.assertEqual(gpu.options.graph_variant, "default")
+                np.testing.assert_allclose(gpu.predict(reference())["RBS"].counts, expected)
+            for options in (ibl.InferenceOptions(graph_variant="cpu_tiled", intra_op_threads=2),
+                            ibl.InferenceOptions(graph_variant="cpu_tiled", execution_provider="cuda"),
+                            ibl.InferenceOptions(graph_variant="unknown")):
+                with self.assertRaises((ibl.ValidationError, ibl.InferenceError)):
+                    ibl.ForwardModel(loaded, options=options)
+            loaded.clear_cpu_tiled_graph()
+            self.assertFalse(loaded.has_cpu_tiled_graph)
+            with self.assertRaises(ibl.InferenceError):
+                ibl.ForwardModel(loaded, options=ibl.InferenceOptions(graph_variant="cpu_tiled"))
+            loaded.write(path / "single.ibm")
+            self.assertEqual((path / "single.ibm").read_bytes()[:8], b"IBMODEL1")
+
     def test_population_batch_and_reused_output(self):
         providers = ["cpu", "cuda"] if GPU else ["cpu"]
         rng = np.random.default_rng(42)
@@ -201,18 +249,18 @@ class ProviderTests(unittest.TestCase):
         package = forward_package()
         self.assertIn("cpu", ibl.available_execution_providers())
         model = ibl.ForwardModel(package, options=options)
-        self.assertEqual(model.options, options)
+        self.assertEqual(model.options, replace(options, graph_variant="default"))
         np.testing.assert_allclose(model.predict(reference())["RBS"].counts, [100, 200, 300, 400])
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "forward.ibm"
             package.write(path)
             loaded = ibl.load_model(path, options=options)
-            self.assertEqual(loaded.options, options)
+            self.assertEqual(loaded.options, replace(options, graph_variant="default"))
             self.assertFalse(hasattr(loaded.metadata, "execution_provider"))
         inverse = ibl.InverseModel(inverse_package(), options=options)
         result = inverse.predict_reference({"RBS": [1, 2, 3, 4]})
         np.testing.assert_allclose(result.values, [[10, 20]])
-        self.assertEqual(inverse.options, options)
+        self.assertEqual(inverse.options, replace(options, graph_variant="default"))
         raw = options.to_core()
         snapshot = ibl.ForwardModel(package, options=raw)
         raw.intra_op_threads = 8

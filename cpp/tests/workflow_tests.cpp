@@ -316,7 +316,30 @@ void forward_contract_tests() {
     parameter_input(f).reference_sample.layers[0].species[0].isotopes = {{28, 1}};
     auto package =
         model::Package::from_onnx(std::filesystem::path(IBEAMLAB_FIXTURES) / "forward.onnx", m);
+    auto variants = package;
+    variants.set_cpu_tiled_graph(std::filesystem::path(IBEAMLAB_FIXTURES) / "forward.onnx");
+    inference::ForwardModel automatic(variants);
+    require(automatic.options().graph_variant == inference::GraphVariant::CpuTiled,
+            "single-thread CPU resolves optional graph");
+    inference::InferenceOptions default_graph;
+    default_graph.graph_variant = inference::GraphVariant::Default;
+    inference::ForwardModel original_graph(variants, default_graph);
+    require(original_graph.options().graph_variant == inference::GraphVariant::Default,
+            "explicit default graph overrides auto");
+    default_graph.graph_variant = inference::GraphVariant::CpuTiled;
+    rejects([&] { inference::ForwardModel missing(package, default_graph); });
+    default_graph.intra_op_threads = 2;
+    rejects([&] { inference::ForwardModel incompatible(variants, default_graph); });
+    variants.cpu_tiled_graph = {std::byte{1}};
+    inference::InferenceOptions multi;
+    multi.intra_op_threads = 2;
+    inference::ForwardModel bypass_invalid_optional(variants, multi);
+    require(bypass_invalid_optional.options().graph_variant == inference::GraphVariant::Default,
+            "multithread CPU never initializes optional graph");
+    rejects([&] { inference::ForwardModel selected_invalid(variants); });
     inference::ForwardModel forward(package);
+    require(forward.options().graph_variant == inference::GraphVariant::Default,
+            "legacy packages resolve default graph");
     inference::InferenceOptions cpu_options;
     cpu_options.intra_op_threads = 2;
     cpu_options.enable_graph_optimizations = false;
@@ -328,7 +351,9 @@ void forward_contract_tests() {
     cuda_options.execution_provider = inference::ExecutionProvider::Cuda;
     if (std::getenv("IBEAMLAB_TEST_CUDA")) {
         require(std::find(available.begin(), available.end(), "cuda") != available.end(), "CUDA runtime required");
-        inference::ForwardModel gpu(package, cuda_options);
+        inference::ForwardModel gpu(variants, cuda_options);
+        require(gpu.options().graph_variant == inference::GraphVariant::Default,
+                "CUDA never initializes optional CPU graph");
         near(gpu.predict(reference(f)).spectra[0].counts.back(), 400);
         inference::InverseModel inverse_gpu(model::Package::from_onnx(
             std::filesystem::path(IBEAMLAB_FIXTURES) / "inverse.onnx", metadata(model::Direction::Inverse)), cuda_options);
@@ -463,6 +488,30 @@ void package_tests(const std::filesystem::path &root) {
         file.read(magic, 8);
         require(std::string_view(magic, 8) == "IBMODEL1", "package must use format 1");
     }
+    auto variant_storage = package;
+    variant_storage.cpu_tiled_graph = {std::byte{3}, std::byte{4}};
+    variant_storage.write(root / "variants.ibm");
+    auto variant_loaded = model::Package::open(root / "variants.ibm");
+    require(variant_loaded.graph == package.graph &&
+            variant_loaded.cpu_tiled_graph == variant_storage.cpu_tiled_graph,
+            "both graph payloads round trip");
+    {
+        std::ifstream file(root / "variants.ibm", std::ios::binary);
+        char magic[8]; file.read(magic, 8);
+        require(std::string_view(magic, 8) == "IBMODEL2", "variants require format 2");
+    }
+    {
+        std::fstream file(root / "variants.ibm", std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(-1, std::ios::end); char corrupt=99; file.write(&corrupt, 1);
+    }
+    rejects([&] { model::Package::open(root / "variants.ibm"); });
+    tuning = {};
+    tuning.graph_variant = static_cast<inference::GraphVariant>(99);
+    rejects([&] { tuning.validate(); });
+    tuning = {};
+    tuning.graph_variant = inference::GraphVariant::CpuTiled;
+    tuning.execution_provider = inference::ExecutionProvider::Cuda;
+    rejects([&] { tuning.validate(); });
     auto inverse_storage = package;
     inverse_storage.metadata = metadata(model::Direction::Inverse);
     std::get<model::InverseModelMetadata>(inverse_storage.metadata.model).input_transform = {

@@ -1,4 +1,4 @@
-"""Read and write format 1 packages with embedded standalone ONNX graphs."""
+"""Read and write format 1/2 packages with embedded standalone ONNX graphs."""
 from pathlib import Path
 from ._engine import engine, to_core
 from .exceptions import ModelPackageError
@@ -6,7 +6,7 @@ from .metadata import ModelMetadata
 
 
 class Package:
-    """Own an embedded ONNX graph and its format-1 scientific metadata.
+    """Own an embedded ONNX graph and its shared scientific metadata.
 
     Parameters
     ----------
@@ -74,8 +74,29 @@ class Package:
         """
         return self._core
 
+    @property
+    def has_cpu_tiled_graph(self):
+        """Whether the package contains an optional CPU-only execution graph."""
+        return self._core.has_cpu_tiled_graph
+
+    def set_cpu_tiled_graph(self, path):
+        """Attach an equivalent standalone CPU graph with the same tensor contract.
+
+        This reads bytes; numerical equivalence is the exporter's responsibility.
+        Session construction validates tensor compatibility. Writing uses format 2.
+        Existing sessions are not reconfigured.
+        """
+        try:
+            self._core.set_cpu_tiled_graph(Path(path))
+        except (ValueError, RuntimeError) as error:
+            raise ModelPackageError(str(error)) from error
+
+    def clear_cpu_tiled_graph(self):
+        """Remove the optional CPU graph; subsequent writes use format 1."""
+        self._core.clear_cpu_tiled_graph()
+
     def write(self, path):
-        """Write a new format-1 package without overwriting an existing destination.
+        """Write a new package (format 1 or 2) without overwriting an existing destination.
 
         Parameters
         ----------
@@ -100,7 +121,7 @@ class Package:
 
     @classmethod
     def open(cls, path):
-        """Read a checksummed format-1 package and validate its metadata.
+        """Read a checksummed format-1 or format-2 package and validate its metadata.
 
         Parameters
         ----------
