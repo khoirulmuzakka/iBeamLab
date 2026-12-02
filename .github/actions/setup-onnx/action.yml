@@ -5,16 +5,33 @@ runs:
   steps:
     - shell: pwsh
       run: |
+        $ErrorActionPreference = 'Stop'
         $sdkRoot = Join-Path $env:RUNNER_TEMP 'ibeamlab-ort'
+        $archive = Join-Path $env:RUNNER_TEMP 'ibeamlab-ort.zip'
+        # The NuGet SDK includes headers and native binaries for both runners.
+        # Use the same pinned artifact instead of a separate GitHub release URL.
+        Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.25.1/microsoft.ml.onnxruntime.1.25.1.nupkg -OutFile $archive -MaximumRetryCount 3 -RetryIntervalSec 5 -TimeoutSec 300
+        Expand-Archive -LiteralPath $archive -DestinationPath $sdkRoot
         if ($IsWindows) {
-          $archive = Join-Path $env:RUNNER_TEMP 'ibeamlab-ort.zip'
-          Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.25.1/microsoft.ml.onnxruntime.1.25.1.nupkg -OutFile $archive
-          Expand-Archive -LiteralPath $archive -DestinationPath $sdkRoot
+          $header = Join-Path $sdkRoot 'build/native/include/onnxruntime_cxx_api.h'
+          $library = Join-Path $sdkRoot 'runtimes/win-x64/native/onnxruntime.lib'
+          $runtime = Join-Path $sdkRoot 'runtimes/win-x64/native/onnxruntime.dll'
+          if (!(Test-Path -LiteralPath $runtime -PathType Leaf)) { throw 'ONNX Runtime Windows DLL is missing' }
+        } elseif ($IsLinux) {
+          $includeDir = Join-Path $sdkRoot 'include'
+          $libDir = Join-Path $sdkRoot 'lib'
+          New-Item -ItemType Directory -Path $libDir -Force | Out-Null
+          Copy-Item -LiteralPath (Join-Path $sdkRoot 'build/native/include') -Destination $includeDir -Recurse
+          Get-ChildItem (Join-Path $sdkRoot 'runtimes/linux-x64/native') -File | Copy-Item -Destination $libDir
+          $header = Join-Path $includeDir 'onnxruntime_cxx_api.h'
+          $library = Join-Path $libDir 'libonnxruntime.so'
+          if (!(Test-Path -LiteralPath $library -PathType Leaf)) { throw 'ONNX Runtime Linux library is missing' }
+          # NuGet ships only .so; the ELF library declares .so.1 as its SONAME.
+          Copy-Item -LiteralPath $library -Destination (Join-Path $libDir 'libonnxruntime.so.1')
         } else {
-          $archive = Join-Path $env:RUNNER_TEMP 'ibeamlab-ort.tgz'
-          Invoke-WebRequest https://github.com/microsoft/onnxruntime/releases/download/v1.25.1/onnxruntime-linux-x64-1.25.1.tgz -OutFile $archive
-          New-Item -ItemType Directory -Path $sdkRoot -Force | Out-Null
-          tar -xzf $archive -C $sdkRoot --strip-components=1
-          if ($LASTEXITCODE -ne 0) { throw 'ONNX Runtime SDK extraction failed' }
+          throw 'ONNX Runtime CI setup supports Windows and Linux only'
+        }
+        if (!(Test-Path -LiteralPath $header -PathType Leaf) -or !(Test-Path -LiteralPath $library -PathType Leaf)) {
+          throw 'ONNX Runtime SDK headers or link library are missing'
         }
         "ONNXRUNTIME_ROOT=$sdkRoot" >> $env:GITHUB_ENV
