@@ -4,7 +4,7 @@ Public Python metadata types are checked in the wheel CI jobs, including expecte
 type errors for incompatible parameter targets and processing operations:
 
 ```console
-python -m mypy ibeamlab/inference.py ibeamlab/metadata.py ibeamlab/parameters.py tests/typecheck_metadata.py --follow-imports=silent --ignore-missing-imports --warn-unused-ignores --check-untyped-defs
+python -m mypy ibeamlab/ibeamai/inference.py ibeamlab/ibeamai/metadata.py ibeamlab/ibeamcore/parameters.py bindings/python/tests/typecheck_metadata.py --follow-imports=silent --ignore-missing-imports --warn-unused-ignores --check-untyped-defs
 ```
 
 This inventory covers the unified root project. CTest counts test programs
@@ -19,6 +19,7 @@ Ordinary hosted CI verifies CPU and unavailable-CUDA behavior without requiring 
 
 | CTest name | Labels | Implemented coverage |
 | --- | --- | --- |
+| `ibeamsim` | unit, integration | Analytic RBS and ERDA, foil transport, batch correctness, and native fitting |
 | `fitting` | unit, integration | Compiled bounds, valid-row compaction, matched best prediction, composition constraints, cancellation and ARRDE synthetic recovery |
 | `python-fitting` | unit, integration, python | Sparse/CSV readers, custom readers, masked and weighted chi-square, detector labels/ROIs, AD/composition/tied parameters, true batch calls, reduced populations, cancellation, parallel fits and optional ONNX parity |
 | `core` | unit | Valid/invalid experiments, independent measurement energies, parameter reads/writes, coupled composition updates, rollback, duplicate/unknown targets, nonfinite values, bounds, validation paths, units |
@@ -48,8 +49,11 @@ ctest --test-dir build/cpu/Release -C Release -L integration -LE licensed --no-t
 
 Enable `IBEAMLAB_BUILD_PYTHON=ON` for Python integration and install NumPy/pybind11
 in the selected Python environment. ONNX-enabled integration also needs the C++
-SDK, PyTorch and ONNX. Enable `IBEAMLAB_BUILD_BENCHMARKS=ON` for the performance
-label. The benchmark does not enforce a machine-dependent timing threshold.
+SDK, PyTorch and ONNX. Build the allocation benchmark with
+`IBEAMLAB_BUILD_BENCHMARKS=ON` and run it directly, or also set
+`IBEAMLAB_TEST_BENCHMARKS=ON` to register it under the CTest performance label.
+Enable `IBEAMLAB_BUILD_SIMNRA_TESTS=ON` for licensed tests in a SIMNRA-enabled
+Python build. The allocation benchmark does not enforce a machine-dependent timing threshold.
 The inference allocation check intercepts C++ `new` in the executable and, for
 static builds, the linked library. It does not measure total heap use or all
 ONNX Runtime allocations, and cannot intercept allocations in a Windows DLL. Use the static build
@@ -67,7 +71,7 @@ It can also be run manually.
 - Windows and Ubuntu, static and shared: unit tests, integration tests including
   Python and installed consumers, and allocation checks. ONNX is required; SIMNRA is disabled.
 - Windows and Ubuntu: build a Python wheel from the repository root, install it,
-  and run `python -I tests/installed_package.py` to prevent source imports from
+  and run `python -I bindings/python/tests/installed_package.py` to prevent source imports from
   masking installation or shared-library loading problems.
 - Ubuntu Debug: ASan and UBSan on unit/integration tests, including installed consumption.
 - Windows, static and shared, ONNX Runtime 1.22.1: unit and integration checks,
@@ -93,7 +97,7 @@ For a strict audit of stored curves, enable
 known outdated RBS no-pileup curve until the project is recalculated and saved.
 The script itself also accepts `--check-saved-spectra`.
 
-The independent `cpp/tests/simnra_precision_probe.py` diagnostic reproduces the
+The independent `tools/simnra/simnra_precision_probe.py` diagnostic reproduces the
 composition serialization sensitivity discussed in [SIMNRA notes](simnra.md).
 Run standalone SIMNRA diagnostics separately from the integration suite.
 
@@ -110,7 +114,7 @@ batch results after warmup, in addition to the single-prediction paths.
 Benchmark a layer-input package with the public physical population API:
 
 ```console
-python cpp/benchmarks/surrogate_inference.py forward.ibm --extension-dir build/cpu/Release/bin --provider cuda --population 128 --layers 8 --report build/population-throughput.json
+python native/ibeamai/benchmarks/surrogate_inference.py forward.ibm --extension-dir build/cpu/Release/bin --provider cuda --population 128 --layers 8 --report build/population-throughput.json
 ```
 
 Use `--provider cpu` for CPU. This compares one population call with repeated
@@ -121,7 +125,7 @@ The manual benchmark exercises the actual sampled generation path, including
 dataset writing, with separate cold warmup and timed intervals:
 
 ```console
-python cpp/benchmarks/simnra_generation.py --extension-dir build/cpu/Release/bin --workers 64 --samples 256 --layers 1 --report build/cpu/Release/simnra-throughput.json
+python tools/simnra/simnra_generation.py --extension-dir build/cpu/Release/bin --workers 64 --samples 256 --layers 1 --report build/cpu/Release/simnra-throughput.json
 ```
 
 It uses temporary datasets and compares a serial standard-mode run with bounded

@@ -1,5 +1,5 @@
-#include <ibeamlab/inference/models.h>
-#include <ibeamlab/processing/transforms.h>
+#include <ibeamai/inference/models.h>
+#include <ibeamai/processing/transforms.h>
 #include "session.h"
 #include <windows.h>
 #include <algorithm>
@@ -11,7 +11,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
-using namespace ibeamlab;
+
 using Clock=std::chrono::steady_clock;
 struct Memory {
  struct Info {unsigned long long total,free,used;};
@@ -25,14 +25,14 @@ int main(int argc,char**argv){try{
  if(argc!=11)throw std::runtime_error("package samples cpus gpus threads scope output seconds blocks warmup");
  int cpus=std::stoi(argv[3]),gpus=std::stoi(argv[4]),nt=std::stoi(argv[5]),blocks=std::stoi(argv[9]),warmup=std::stoi(argv[10]);const int workers=cpus+gpus;const std::string scope=argv[6];const double duration=std::stod(argv[8]);
  if(cpus<0||gpus<0||workers<1||nt<1||blocks<1||duration<=0)throw std::runtime_error("Invalid configuration");
- auto package=model::Package::open(argv[1]);const auto& f=std::get<model::ForwardModelMetadata>(package.metadata.model);const auto& schema=std::get<model::LayerInputSchema>(f.input_preparation);
+ auto package=ibeamai::model::Package::open(argv[1]);const auto& f=std::get<ibeamai::model::ForwardModelMetadata>(package.metadata.model);const auto& schema=std::get<ibeamai::model::LayerInputSchema>(f.input_preparation);
  std::ifstream input(argv[2],std::ios::binary);uint64_t n,l,e;input.read((char*)&n,8);input.read((char*)&l,8);input.read((char*)&e,8);if(n!=256||l!=8||e!=13)throw std::runtime_error("Input dimensions");
  std::vector<double>t(n*l),c(n*l*e);input.read((char*)t.data(),t.size()*8);input.read((char*)c.data(),c.size()*8);if(!input)throw std::runtime_error("Input read");
- constexpr int batch=128;std::vector<core::Experiment> inputs(batch);std::vector<float>x(batch*l*e);
+ constexpr int batch=128;std::vector<ibeamcore::Experiment> inputs(batch);std::vector<float>x(batch*l*e);
  for(int b=0;b<batch;++b){auto& a=inputs[b];a.setup=f.reference_setup;auto&m=a.setup.measurements[0];m.acquisition.particlesSr=1e12;m.acquisition.realTime=160.2176634;m.acquisition.liveTime=.8*m.acquisition.realTime;a.sample.layers.resize(l);
  for(size_t j=0;j<l;++j){auto& layer=a.sample.layers[j];layer.thickness=t[b*l+j];for(size_t k=0;k<e;++k){layer.species.push_back({schema.elements[k],c[(b*l+j)*e+k],{}});x[(b*l+j)*e+k]=float(t[b*l+j]*c[(b*l+j)*e+k]);}}}
- processing::TransformPlan input_transform(f.input_transform,e);for(size_t i=0;i<x.size();i+=e)input_transform.apply(std::span<float>(x).subspan(i,e));
- struct Worker{std::unique_ptr<inference::ForwardModel> model;std::unique_ptr<inference::detail::Session> graph;std::vector<simulation::Result> output;std::vector<float> raw;std::string selected;double agreement=0;void run(const std::vector<core::Experiment>&in,const std::vector<float>&x,size_t l){if(model)model->predict_batch(in,output);else graph->run(x,raw,128,l);}};
+ ibeamai::processing::TransformPlan input_transform(f.input_transform,e);for(size_t i=0;i<x.size();i+=e)input_transform.apply(std::span<float>(x).subspan(i,e));
+ struct Worker{std::unique_ptr<ibeamai::inference::ForwardModel> model;std::unique_ptr<ibeamai::inference::detail::Session> graph;std::vector<ibeamcore::simulation::Result> output;std::vector<float> raw;std::string selected;double agreement=0;void run(const std::vector<ibeamcore::Experiment>&in,const std::vector<float>&x,size_t l){if(model)model->predict_batch(in,output);else graph->run(x,raw,128,l);}};
  std::vector<GROUP_AFFINITY> placements(workers);
  const std::string placement=std::getenv("IBEAMLAB_BENCH_PLACEMENT")?std::getenv("IBEAMLAB_BENCH_PLACEMENT"):"groups";
  std::vector<GROUP_AFFINITY> primary,siblings;
@@ -56,8 +56,8 @@ int main(int argc,char**argv){try{
  std::vector<double> reference;
  auto initialize=[&](int w){
 auto affinity=placements[w];if(!SetThreadGroupAffinity(GetCurrentThread(),&affinity,nullptr))throw std::runtime_error("Worker affinity failed");
- auto&ctx=contexts[w];inference::InferenceOptions opt;opt.execution_provider=w<cpus?inference::ExecutionProvider::Cpu:inference::ExecutionProvider::Cuda;opt.intra_op_threads=w<cpus?nt:1;opt.allow_tf32=false;
- if(scope=="full"){ctx.model=std::make_unique<inference::ForwardModel>(package,opt);ctx.output.resize(batch);ctx.selected=ctx.model->options().graph_variant==inference::GraphVariant::CpuTiled?"cpu_tiled":"default";}else{ctx.graph=std::make_unique<inference::detail::Session>(package,opt);ctx.raw.resize(batch*package.metadata.output_width());ctx.selected=ctx.graph->options().graph_variant==inference::GraphVariant::CpuTiled?"cpu_tiled":"default";}
+ auto&ctx=contexts[w];ibeamai::inference::InferenceOptions opt;opt.execution_provider=w<cpus?ibeamai::inference::ExecutionProvider::Cpu:inference::ExecutionProvider::Cuda;opt.intra_op_threads=w<cpus?nt:1;opt.allow_tf32=false;
+ if(scope=="full"){ctx.model=std::make_unique<ibeamai::inference::ForwardModel>(package,opt);ctx.output.resize(batch);ctx.selected=ctx.model->options().graph_variant==ibeamai::inference::GraphVariant::CpuTiled?"cpu_tiled":"default";}else{ctx.graph=std::make_unique<ibeamai::inference::detail::Session>(package,opt);ctx.raw.resize(batch*package.metadata.output_width());ctx.selected=ctx.graph->options().graph_variant==ibeamai::inference::GraphVariant::CpuTiled?"cpu_tiled":"default";}
  if(ctx.selected!=(w<cpus&&nt==1?"cpu_tiled":"default"))throw std::runtime_error("Unexpected variant selection");
  ctx.run(inputs,x,l);
 

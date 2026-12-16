@@ -5,12 +5,12 @@ simulators or surrogate packages. `CompositePredictor` routes each measurement
 group to a provider and retains population batching:
 
 ```python
-predictor = ibl.CompositePredictor({
+predictor = ibl.ibeamfit.CompositePredictor({
     ("RBS",): rbs_forward_model,
     ("ERDA",): erda_simulator,
 })
-problem = ibl.FitProblem(data, initial_sample, parameters, predictor)
-result = ibl.fit(problem)
+problem = ibl.ibeamfit.FitProblem(data, initial_sample, parameters, predictor)
+result = ibl.ibeamfit.fit(problem)
 ```
 
 Every measurement is routed exactly once. A provider receives the shared sample
@@ -19,7 +19,7 @@ labels belonging to one model/backend. Outputs are restored to the input setup's
 measurement order. A varying shared-sample parameter must be accepted by every
 provider; a measurement-specific parameter is checked against its own provider.
 
-C++ uses `analysis::Plan`, `analysis::Route`, and `analysis::Predictor`. Each route
+C++ uses `ibeamfit::analysis::Plan`, `ibeamfit::analysis::Route`, and `ibeamfit::analysis::Predictor`. Each route
 retains independent scratch arrays at its peak population capacity. Smaller
 populations reuse them, and different detector layouts do not discard each
 other's spectrum buffers. Sample/species topology changes can still allocate.
@@ -31,13 +31,13 @@ See [the multi-measurement example](../examples/Fitting/fit_multiple_measurement
 ## Independent fits
 
 ```python
-executor = ibl.AnalysisExecutor(
+executor = ibl.ibeamfit.AnalysisExecutor(
     workers=2,
-    predictor_factory=lambda worker: ibl.load_model("forward.ibm"),
+    predictor_factory=lambda worker: ibl.ibeamai.load_model("forward.ibm"),
 )
 tasks = [
-    ibl.AnalysisTask("sample-a", problem_a, {"max_evaluations": 1000}),
-    ibl.AnalysisTask("sample-b", problem_b, {"max_evaluations": 1000},
+    ibl.ibeamfit.AnalysisTask("sample-a", problem_a, {"max_evaluations": 1000}),
+    ibl.ibeamfit.AnalysisTask("sample-b", problem_b, {"max_evaluations": 1000},
                      initial_from=("sample-a",)),
 ]
 outcomes = executor.run(tasks)
@@ -61,7 +61,7 @@ tasks while preserving completed results. Recreate an executor after global
 cancellation. Do not call `run()` concurrently on the same executor. Avoid sharing
 an underlying model/session between worker factories, including inside composites.
 
-C++ exposes the same behavior through `analysis::Executor`, with a predictor
+C++ exposes the same behavior through `ibeamfit::analysis::Executor`, with a predictor
 factory taking a worker index. No GUI or application project types are involved.
 
 ## Optimizer stages
@@ -71,7 +71,7 @@ multiple bounded `initial_guesses`. Unsupported native algorithm names fail
 explicitly; external optimizers can use `FitObjective.evaluate_batch`.
 
 ```python
-result = ibl.fit(problem, stages=[
+result = ibl.ibeamfit.fit(problem, stages=[
     dict(optimizer="de", max_evaluations=2000, population_size=64, seed=42),
     dict(optimizer="arrde", max_evaluations=5000, seed=43),
 ])

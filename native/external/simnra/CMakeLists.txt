@@ -1,0 +1,12 @@
+add_library(simnra_adapter OBJECT src/simnra.cpp)
+ibeam_configure_module(simnra_adapter)
+target_include_directories(simnra_adapter PRIVATE ../../ibeamcore/src)
+target_link_libraries(simnra_adapter PUBLIC ibeamcore PRIVATE Threads::Threads)
+
+if(IBEAMLAB_ENABLE_SIMNRA)
+    if(NOT WIN32)
+        message(FATAL_ERROR "SIMNRA requires Windows")
+    endif()
+    target_compile_definitions(simnra_adapter PRIVATE IBEAMLAB_HAS_SIMNRA)
+    target_link_libraries(simnra_adapter PRIVATE ole32 oleaut32)
+endif()

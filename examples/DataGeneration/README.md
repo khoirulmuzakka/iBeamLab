@@ -145,7 +145,7 @@ Read completed data with the new wrapper:
 ```python
 import ibeamlab as ibl
 
-dataset = ibl.open_dataset("examples/DataGeneration/datasets/smoke/layers_02")
+dataset = ibl.ibeamai.open_dataset("examples/DataGeneration/datasets/smoke/layers_02")
 print(dataset.metadata.parameter_names)
 for batch in dataset.iter_batches(32):
     print(batch[0].parameters, batch[0].result["RBS"].counts.shape)

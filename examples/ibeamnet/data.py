@@ -27,14 +27,14 @@ def reference_from_dict(value):
             raise ValueError("training reference lacks detector geometry; update its metadata from the actual simulation reference")
     layers = []
     for layer in value["sample"]["layers"]:
-        species = [ibl.Species(s["element"], s["concentration"],
-            tuple(ibl.Isotope(**i) for i in s["isotopes"])) for s in layer["species"]]
-        layers.append(ibl.Layer(layer["thickness"], species, roughness=layer["roughness"],
+        species = [ibl.ibeamcore.Species(s["element"], s["concentration"],
+            tuple(ibl.ibeamcore.Isotope(**i) for i in s["isotopes"])) for s in layer["species"]]
+        layers.append(ibl.ibeamcore.Layer(layer["thickness"], species, roughness=layer["roughness"],
             porosity_fraction=layer["porosity_fraction"], pore_diameter=layer["pore_diameter"]))
-    setup = ibl.ExperimentalSetup([ibl.Measurement(m["label"], ibl.Beam(**m["beam"]),
-        ibl.Detector(**m["detector"]), ibl.Acquisition(**m["acquisition"]))
+    setup = ibl.ibeamcore.ExperimentalSetup([ibl.ibeamcore.Measurement(m["label"], ibl.ibeamcore.Beam(**m["beam"]),
+        ibl.ibeamcore.Detector(**m["detector"]), ibl.ibeamcore.Acquisition(**m["acquisition"]))
         for m in value["setup"]["measurements"]])
-    return ibl.Experiment(ibl.Sample(layers), setup)
+    return ibl.ibeamcore.Experiment(ibl.ibeamcore.Sample(layers), setup)
 
 
 def model_isotope_compositions(manifest):
@@ -49,7 +49,7 @@ def model_isotope_compositions(manifest):
         reference.sample.to_core()
         for layer in reference.sample.layers:
             for species in layer.species:
-                composition = species.isotopes or ibl.natural_isotopes(species.element)
+                composition = species.isotopes or ibl.ibeamcore.natural_isotopes(species.element)
                 if not composition:
                     raise ValueError(f"explicit isotope composition required for {species.element}")
                 values = {i.mass_number: i.fraction for i in composition}
@@ -65,7 +65,7 @@ def model_isotope_compositions(manifest):
     missing = set(manifest["elements"]) - mixtures.keys()
     if missing:
         raise ValueError(f"training references lack isotope assumptions for {sorted(missing)}")
-    return [ibl.ElementComposition(element, tuple(ibl.Isotope(mass, fraction)
+    return [ibl.ibeamai.ElementComposition(element, tuple(ibl.ibeamcore.Isotope(mass, fraction)
                 for mass, fraction in sorted(mixtures[element].items()))) for element in manifest["elements"]]
 
 
@@ -134,7 +134,7 @@ def prepare(config):
              for root in dataset_roots(settings["source"]) for count in settings["layer_counts"]]
     for path, layer_count in paths:
         if (path / "manifest.ibd").is_file():
-            dataset = ibl.open_dataset(path)
+            dataset = ibl.ibeamai.open_dataset(path)
             metadata_file = path / "manifest.ibd"
         elif (path / "dataset.toml").is_file():
             from .archived_dataset import ArchivedDataset

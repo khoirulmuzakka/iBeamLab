@@ -6,6 +6,8 @@ types only; runtime imports still defer loading the compiled extension.
 from collections.abc import Sequence
 from enum import Enum
 from typing import Any, TypeAlias
+from numpy import float64
+from numpy.typing import NDArray
 
 def __getattr__(name: str) -> Any: ...
 
@@ -19,6 +21,11 @@ class ExecutionProvider(Enum):
     """
     CPU = 0
     CUDA = 1
+
+class GraphVariant(Enum):
+    AUTO = 0
+    DEFAULT = 1
+    CPU_TILED = 2
 
 class InferenceOptions:
     """Native per-session execution settings.
@@ -52,6 +59,7 @@ class InferenceOptions:
     enable_graph_optimizations: bool
     allow_tf32: bool
     apply_pileup: bool
+    graph_variant: GraphVariant
     def __init__(self) -> None:
         """Initialize InferenceOptions; see the class documentation for parameters and units.
         """
@@ -137,6 +145,12 @@ class Layer:
         """
         ...
 
+class DetectorFoil:
+    measurement: str
+    layers: list[Layer]
+    incidenceAngle: float
+    def __init__(self) -> None: ...
+
 class Sample:
     """Native owning stack of physical layers.
 
@@ -151,6 +165,7 @@ class Sample:
     compositions. Use ibeamlab.Sample for immutable Python descriptions.
     """
     layers: list[Layer]
+    foils: list[DetectorFoil]
     def __init__(self) -> None:
         """Initialize Sample; see the class documentation for parameters and units.
         """
@@ -254,6 +269,9 @@ class Acquisition:
         Live time in seconds.
     """
     particlesSr: float
+    incidentParticles: float | None
+    solidAngle: float | None
+    def effective_particles_sr(self) -> float: ...
     realTime: float
     liveTime: float
     def __init__(self) -> None:
@@ -1482,7 +1500,8 @@ class SimulatorCapabilities:
 class ElementSpectrum:
     measurement: str
     element: str
-    counts: list[float]
+    @property
+    def counts(self) -> NDArray[float64]: ...
 
 class FitProfileLink:
     layer: int

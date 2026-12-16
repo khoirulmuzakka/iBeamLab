@@ -8,23 +8,23 @@ calibrations and acquisition conditions while sharing the fitted sample.
 ```python
 import ibeamlab as ibl
 
-observed = ibl.read_spectrum("rbs.txt", measurement="RBS",
+observed = ibl.ibeamcore.read_spectrum("rbs.txt", measurement="RBS",
                              format="channel_counts", channel_base=0)
-data = ibl.MeasuredData(setup=setup, spectra=[observed])
-problem = ibl.FitProblem(
+data = ibl.ibeamcore.MeasuredData(setup=setup, spectra=[observed])
+problem = ibl.ibeamfit.FitProblem(
     data=data,
     initial_sample=sample,
-    parameters=[ibl.vary.layer_thickness(layer=0, bounds=(50, 500))],
+    parameters=[ibl.ibeamcore.vary.layer_thickness(layer=0, bounds=(50, 500))],
     predictor=surrogate,
 )
-result = ibl.fit(problem, optimizer="arrde", max_evaluations=10000)
+result = ibl.ibeamfit.fit(problem, optimizer="arrde", max_evaluations=10000)
 print(result.parameters, result.cost, result.status)
 ```
 
 `setup`, `sample` and `surrogate` above are the ordinary framework descriptions
 and `ForwardModel` instance. A `Simulator`, including a Python-defined backend,
 can replace the surrogate. See [the runnable CLI example](../examples/Fitting/fit_spectrum.py).
-Neural-network training uses `ibeamlab.training.fit`.
+Neural-network training uses `ibeamlab.ibeamai.training.fit`.
 
 ## Reading observations
 
@@ -97,7 +97,7 @@ and session thread settings use the existing `InferenceOptions`; fitting creates
 no hidden inference thread pool.
 
 The C++ equivalents are in `core/data.h`, `io/reader.h` and `fitting/fit.h`.
-`fitting::Objective` owns the compiled problem and references a shared batch
+`ibeamfit::Objective` owns the compiled problem and references a shared batch
 predictor. `ForwardPredictor` and `SimulatorPredictor` borrow backend instances,
 which must outlive the objective; Python retains their owners automatically.
 

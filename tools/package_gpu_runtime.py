@@ -38,6 +38,11 @@ def package(installation, output, cuda_dirs, cpu_manifest=None):
         for pattern in ("*.dll", "*.pyd"):
             for path in directory.glob(pattern):
                 add(path)
+    python_package = installation/"ibeamlab"
+    python_sources = [
+        path for path in python_package.rglob("*")
+        if path.is_file() and (path.suffix in {".py", ".pyi"} or path.name == "py.typed")
+    ]
     for path in (installation/"bin/ibeamlab_runtime_probe.exe", installation/"share/ibeamlab/probe.onnx"):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -69,6 +74,10 @@ def package(installation, output, cuda_dirs, cpu_manifest=None):
         runtime.mkdir()
         for name, path in sources.items():
             shutil.copy2(path, runtime/name)
+        for path in python_sources:
+            target = runtime/path.relative_to(installation)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
         # No CUDA installation or developer PATH may supply missing runtime DLLs.
         environment = {k: v for k, v in os.environ.items()
                        if not k.upper().startswith(("CUDA", "CUDNN"))}
@@ -86,13 +95,14 @@ def package(installation, output, cuda_dirs, cpu_manifest=None):
                 checks[0]["output_sum"], checks[1]["output_sum"], rel_tol=1e-4, abs_tol=1e-5):
             raise RuntimeError("CPU/CUDA probe results differ")
         manifest.update(onnxruntime_version=checks[0]["onnxruntime_version"], checks=checks,
-            files={name: {"sha256": checksum(runtime/name), "size": (runtime/name).stat().st_size}
-                   for name in sorted(sources)})
+            files={path.relative_to(runtime).as_posix(): {"sha256": checksum(path), "size": path.stat().st_size}
+                   for path in sorted(runtime.rglob("*")) if path.is_file()})
         archive = Path(temporary)/"bundle.zip"
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
             bundle.writestr("manifest.json", json.dumps(manifest, indent=2))
-            for path in sorted(runtime.iterdir()):
-                bundle.write(path, "runtime/"+path.name)
+            for path in sorted(runtime.rglob("*")):
+                if path.is_file():
+                    bundle.write(path, path.relative_to(runtime.parent).as_posix())
             for path in (installation/"share/licenses").rglob("*"):
                 if path.is_file():
                     bundle.write(path, "licenses/"+path.relative_to(installation/"share/licenses").as_posix())

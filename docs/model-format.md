@@ -9,7 +9,7 @@ Every file has an 8-byte ASCII magic, a little-endian uint64 payload length,
 a uint64 FNV-1a checksum of the payload, and that payload. Numeric scalar fields
 use uint64 or IEEE-754 binary64 in little-endian order. Text is byte-length
 prefixed UTF-8; arrays are count-prefixed. ONNX graph bytes are opaque. Current
-field order is defined by the encoder/decoder in [cpp/src/io.h](../cpp/src/io.h) and each module's
+field order is defined by the encoder/decoder in [native/ibeamcore/src/io.h](../native/ibeamcore/src/io.h) and each module's
 matching metadata encoder/decoder. This format-1 schema replaces earlier development
 layouts; compatibility with those layouts is not provided.
 
@@ -163,8 +163,8 @@ avoid additional spectrum storage allocations after warmup.
 Input/output tensor names, provenance and embedded standalone ONNX bytes follow
 the directional schema. External ONNX tensor files are unsupported. All counts
 and array sizes are bounded before decoding allocations. See
-[metadata.h](../cpp/include/ibeamlab/model/metadata.h) and
-[package.cpp](../cpp/src/model/package.cpp) for the exact field encoding.
+[metadata.h](../native/ibeamai/include/ibeamai/model/metadata.h) and
+[package.cpp](../native/ibeamai/src/model/package.cpp) for the exact field encoding.
 
 ### Isotope assumptions
 

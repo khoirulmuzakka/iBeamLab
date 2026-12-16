@@ -67,15 +67,15 @@ def main():
     status = json.loads(status_path.read_text()) if args.resume and status_path.exists() else dict(complete=False, cases={})
     start = time.perf_counter()
     measurement = next(m for m in base.setup.measurements if m.label == 'RBS')
-    method = ibl.SimnraMethod('RBS', reference, measurement.beam.particle)
+    method = ibl.ibeamsim.SimnraMethod('RBS', reference, measurement.beam.particle)
     try:
-        with ibl.SimnraSimulator([method], workers=args.workers,
+        with ibl.ibeamsim.SimnraSimulator([method], workers=args.workers,
                 multithreaded_apartment=base.multithreaded_apartment,
                 fast_calculation=base.fast_calculation) as simulator:
             for layers in LAYERS:
                 _, batch = cfg.rows(layers)
                 dead = np.random.default_rng(np.random.SeedSequence([args.seed,layers,2003])).uniform(.1,.3,args.samples)
-                samples = [ibl.Sample([ibl.Layer(float(t), dict(zip(cfg.elements, c)))
+                samples = [ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(float(t), dict(zip(cfg.elements, c)))
                     for t,c in zip(batch.thicknesses[i], batch.concentrations[i])])
                     for i in range(args.samples)]
                 for setting, setup in enumerate(settings, 1):
@@ -85,10 +85,10 @@ def main():
                         continue
                     folder.mkdir(parents=True, exist_ok=True)
                     live = setup['real_time']*(1-dead)
-                    experiments = [ibl.Experiment(sample, ibl.ExperimentalSetup([replace(measurement,
+                    experiments = [ibl.ibeamcore.Experiment(sample, ibl.ibeamcore.ExperimentalSetup([replace(measurement,
                         detector=replace(measurement.detector, calibration_linear=setup['calibration_linear'],
                             calibration_offset=setup['calibration_offset']),
-                        acquisition=ibl.Acquisition(setup['particles_sr'],setup['real_time'],float(live[i])))]))
+                        acquisition=ibl.ibeamcore.Acquisition(setup['particles_sr'],setup['real_time'],float(live[i])))]))
                         for i,sample in enumerate(samples)]
                     counts = []
                     for first in range(0,args.samples,args.workers):

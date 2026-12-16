@@ -1,7 +1,7 @@
 # Building and installation
 
 All builds start at the repository root. `CMakeLists.txt` defines project options
-once and delegates library, extension and test targets to `cpp/CMakeLists.txt`.
+once and delegates library, extension and test targets to `native/CMakeLists.txt`.
 Python packaging uses the same root project through `pyproject.toml`.
 Use a fresh build directory for the unified layout, such as `build/cpu/Release`.
 
@@ -43,7 +43,9 @@ installed `bin/` on the application's runtime search path for shared/ONNX builds
 | `IBEAMLAB_CORE_BUILD_TESTS` | ON | Include core domain tests |
 | `IBEAMLAB_BUILD_PYTHON` | OFF | Build the Python extension |
 | `IBEAMLAB_BUILD_EXAMPLES` | OFF | Build the C++ generation example |
-| `IBEAMLAB_BUILD_BENCHMARKS` | OFF | Build processing/inference allocation checks |
+| `IBEAMLAB_BUILD_BENCHMARKS` | OFF | Build benchmark executables |
+| `IBEAMLAB_TEST_BENCHMARKS` | OFF | Register allocation checks with CTest when benchmarks and tests are built |
+| `IBEAMLAB_BUILD_SIMNRA_TESTS` | OFF | Register licensed SIMNRA integration tests when the backend and Python bindings are enabled |
 | `IBEAMLAB_ENABLE_SIMNRA` | OFF | Compile the Windows COM backend |
 | `IBEAMLAB_ONNX_PROVIDER` | CPU | SDK capabilities: CPU or CUDA; CUDA builds can run either provider |
 | `IBEAMLAB_SANITIZERS` | OFF | GCC/Clang address and undefined-behavior sanitizers |
@@ -124,7 +126,7 @@ build-tree extension lazily. See [python.md](python.md) for the interface.
 
 ## Windows convenience scripts
 
-Activate the Python environment containing NumPy, pybind11, pywin32, tqdm,
+Activate the Python environment containing NumPy, pybind11, tqdm,
 PyTorch, ONNX and Python ONNX Runtime, then run:
 
 ```powershell
@@ -133,9 +135,11 @@ PyTorch, ONNX and Python ONNX Runtime, then run:
 ```
 
 The default is CPU. `--debug`, `--relwithdebinfo` and `--minsizerel` select other
-configurations; `--parallel N` controls build parallelism. The script enables
-SIMNRA, Python bindings, tests, examples and benchmarks. It runs the tests before
-installing. SIMNRA must be installed for its licensed tests.
+configurations. Use `--parallel N` to control build parallelism. The script builds
+the SIMNRA backend, Python bindings, examples and benchmarks and runs the default
+tests before installing. Use `--simnra-tests` to also run the licensed checks
+with SIMNRA and pywin32 installed, or `--benchmark-tests` to include the
+allocation check. Run the NMC throughput benchmark separately.
 
 ```text
 .dependencies/
@@ -175,7 +179,9 @@ After a CUDA build, prepare a self-contained runtime bundle:
 Without `--cuda-dir`, the tool looks in the active environment's PyTorch/NVIDIA
 package DLL directories and `CUDA_PATH`/`CUDNN_PATH`. Supply explicit directories
 to avoid mixing incompatible installations. The tool includes the CUDA iBeamLab
-build, GPU ONNX Runtime, Minion, Python extension and CUDA/cuDNN DLLs. The NVIDIA
+build, GPU ONNX Runtime, Minion, Python extension, Python subpackages, and
+CUDA/cuDNN DLLs. For Python use, add the extracted `runtime/` directory to
+`PYTHONPATH`. The NVIDIA
 driver remains a system prerequisite. SDK headers are not needed at deployment.
 
 Packaging runs native CPU and CUDA inference probes with developer DLL search

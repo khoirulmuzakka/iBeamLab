@@ -36,8 +36,8 @@ def make_case(base, layers, samples, workers, seed, *,
         thickness=replace(base.thickness, minimum_total=thickness_envelope_range[0],
                           maximum_total=thickness_envelope_range[1]), mixed_samples=samples,
         pure_samples=0, seed=seed, workers=workers, backend="simnra",
-        setup=ibl.ExperimentalSetup([measurement]),
-        methods=(ibl.SimnraMethod("RBS", reference, measurement.beam.particle),))
+        setup=ibl.ibeamcore.ExperimentalSetup([measurement]),
+        methods=(ibl.ibeamsim.SimnraMethod("RBS", reference, measurement.beam.particle),))
     configuration.validate_files()
     flags = [(n.text or "").strip().lower() for n in ET.parse(reference).getroot().iter()
              if n.tag.split("}")[-1].lower() == "pileup"]
@@ -46,14 +46,14 @@ def make_case(base, layers, samples, workers, seed, *,
     plan = configuration.plan(layers)
     rows, batch = configuration.rows(layers)
     additional = (
-        ibl.vary.particles_sr("RBS", bounds=particles_sr_range),
-        ibl.vary.calibration_linear("RBS", bounds=calibration_linear_range),
-        ibl.vary.calibration_offset("RBS", bounds=calibration_offset_range),
+        ibl.ibeamcore.vary.particles_sr("RBS", bounds=particles_sr_range),
+        ibl.ibeamcore.vary.calibration_linear("RBS", bounds=calibration_linear_range),
+        ibl.ibeamcore.vary.calibration_offset("RBS", bounds=calibration_offset_range),
     )
     rng = np.random.default_rng(np.random.SeedSequence([seed, layers, 2001]))
     setup_rows = np.column_stack([rng.uniform(*p.bounds, samples) for p in additional])
     rows = np.ascontiguousarray(np.column_stack((rows, setup_rows)))
-    return configuration, ibl.GenerationPlan(plan.reference, (*plan.parameters, *additional)), rows, batch
+    return configuration, ibl.ibeamai.GenerationPlan(plan.reference, (*plan.parameters, *additional)), rows, batch
 
 
 def add_poisson(expected, noisy, *, seed, layers, shard_size):
@@ -152,7 +152,7 @@ def main():
                 (folder / "base-generation.toml").write_bytes(base.source.read_bytes())
                 write_json(folder / "sampling-summary.json", batch.report)
                 if simulator is None:
-                    simulator = ibl.SimnraSimulator(cfg.methods, workers=args.workers,
+                    simulator = ibl.ibeamsim.SimnraSimulator(cfg.methods, workers=args.workers,
                         multithreaded_apartment=cfg.multithreaded_apartment,
                         fast_calculation=cfg.fast_calculation)
                 with tqdm(total=args.samples, desc=f"{layers}-layer SIMNRA", unit="spectra",

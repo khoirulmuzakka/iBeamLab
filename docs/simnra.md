@@ -1,11 +1,17 @@
 # SIMNRA integration
 
+The [native SIMNRA adapter](../native/external/simnra/) contains the Windows COM
+backend and C++ benchmark. Its C++ entry point is `simnra::Simulator` in
+`<simnra/simulator.h>`. The [Python integration tests](../bindings/python/tests/simnra/)
+include an XNRA export and reload of a five-layer NMC sample. The [SIMNRA tools](../tools/simnra/)
+contain the standalone COM probe and Python benchmarks.
+
 Enable `IBEAMLAB_ENABLE_SIMNRA=ON` in the root CMake project on Windows.
 SIMNRA must be installed and registered for COM. Each measurement maps its
 label and particle to a reference XNRA file, which supplies geometry and
 cross-section choices. Measurements may have different beam energies.
 
-`SimnraConfig.multithreaded_apartment` and the Python wrapper default to `true`.
+`simnra::Config::multithreaded_apartment` and the Python wrapper default to `true`.
 The data-generation TOML exposes the same setting under `[simulation]`.
 Worker sessions use MTA and retain their reference settings. Batch simulation
 uses the configured worker pool while preserving result order; core dataset
@@ -49,7 +55,7 @@ Stored-curve mismatches are diagnostics by default; pass/fail uses fresh
 independent calculations. `IBEAMLAB_CHECK_SAVED_SIMNRA_SPECTRA=ON` enables the
 additional strict stored-curve check.
 
-The `cpp/tests/simnra_precision_probe.py` script investigates concentration
+The `tools/simnra/simnra_precision_probe.py` script investigates concentration
 round-trip sensitivity. Run COM diagnostics separately from other SIMNRA tests.
 [Validation history](validation-history.md) retains the earlier investigations.
 GitHub runners compile the adapter but exclude licensed execution.

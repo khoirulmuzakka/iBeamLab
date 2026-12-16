@@ -140,7 +140,7 @@ one `layers_NN/` folder per system. Each case contains:
 - `generation.resolved.json`: reference checksum, setup bounds and resolved settings.
 - `sampling-summary.json` and a copy of the base TOML.
 
-Read datasets with `ibeamlab.Dataset(path)`. The verifier streams paired rows,
+Read datasets with `ibeamlab.ibeamai.Dataset(path)`. The verifier streams paired rows,
 checks identity, setup bounds, counts and aggregate Poisson statistics without
 running SIMNRA again. Pass `--output` to verify another generation.
 

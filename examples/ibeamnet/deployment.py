@@ -6,7 +6,7 @@ import tempfile
 import numpy as np
 import torch
 import ibeamlab as ibl
-from ibeamlab.export import validate_onnx_contract
+from ibeamlab.ibeamai.export import validate_onnx_contract
 from .data import digest, reference_from_dict, write_json, model_isotope_compositions
 from .validation import validate_checkpoint_contract, validate_pileup
 from .workflow import load_cache
@@ -73,19 +73,19 @@ def output_preparation(manifest, settings):
         label = spec["measurement"]
         steps = []
         if spec["rebin"]:
-            steps.append(ibl.Rebin())
+            steps.append(ibl.ibeamai.Rebin())
         if spec["exposure_scale"]:
-            steps.append(ibl.ExposureScale())
+            steps.append(ibl.ibeamai.ExposureScale())
         if label in enabled:
-            steps.append(ibl.Pileup(settings[label]["tau_seconds"], ibl.AcquisitionSource.REQUESTED))
-        pipelines.append(ibl.SpectrumProcessing(label, steps))
+            steps.append(ibl.ibeamai.Pileup(settings[label]["tau_seconds"], ibl.ibeamai.AcquisitionSource.REQUESTED))
+        pipelines.append(ibl.ibeamai.SpectrumProcessing(label, steps))
     return pipelines
 
 
 def output_transforms(manifest):
     """Undo the exact count scaling used to build training targets, per detector."""
-    return [ibl.SpectrumTransform(spec["measurement"], ibl.TransformPipeline(
-        [ibl.MultiplyScale([1. / spec["count_scale"]])], direction=ibl.TransformDirection.INVERSE))
+    return [ibl.ibeamai.SpectrumTransform(spec["measurement"], ibl.ibeamai.TransformPipeline(
+        [ibl.ibeamai.MultiplyScale([1. / spec["count_scale"]])], direction=ibl.ibeamai.TransformDirection.INVERSE))
         for spec in manifest["spectra"]]
 
 
@@ -129,12 +129,12 @@ def build_export_metadata(manifest, settings, *, provenance=""):
     the coefficients used to train this network.
     """
     reference = reference_from_dict(manifest["sources"][0]["reference"])
-    return ibl.ModelMetadata(ibl.ForwardModelMetadata(
+    return ibl.ibeamai.ModelMetadata(ibl.ibeamai.ForwardModelMetadata(
         reference_setup=reference.setup,
-        input_preparation=ibl.LayerInputSchema(manifest["elements"], model_isotope_compositions(manifest)),
-        input_transform=ibl.TransformPipeline([ibl.MultiplyScale([manifest["ad_input_factor"]])]),
-        output_spectra=ibl.SpectraSchema([
-            ibl.SpectrumSpec(s["measurement"], s["channels"]) for s in manifest["spectra"]]),
+        input_preparation=ibl.ibeamai.LayerInputSchema(manifest["elements"], model_isotope_compositions(manifest)),
+        input_transform=ibl.ibeamai.TransformPipeline([ibl.ibeamai.MultiplyScale([manifest["ad_input_factor"]])]),
+        output_spectra=ibl.ibeamai.SpectraSchema([
+            ibl.ibeamai.SpectrumSpec(s["measurement"], s["channels"]) for s in manifest["spectra"]]),
         output_transform=output_transforms(manifest),
         output_preparation=output_preparation(manifest, settings)), provenance=provenance)
 
@@ -147,9 +147,9 @@ def export(config, checkpoint=None):
     """
     import onnx
     import onnxruntime as ort
-    if config["export"]["verify_native"] and not ibl.available_execution_providers():
+    if config["export"]["verify_native"] and not ibl.ibeamai.available_execution_providers():
         from ibeamlab._engine import engine
-        raise ibl.InferenceError(
+        raise ibl.ibeamcore.InferenceError(
             f"Native export verification requires an ONNX-enabled extension; loaded {engine().__file__}. "
             "Set verify_native=False to export with Python ONNX Runtime parity checks, "
             "or load an ONNX-enabled build in a fresh kernel."
@@ -181,7 +181,7 @@ def export(config, checkpoint=None):
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         session = ort.InferenceSession(str(graph), options, providers=["CPUExecutionProvider"])
-        package = ibl.Package.from_onnx(graph, metadata)
+        package = ibl.ibeamai.Package.from_onnx(graph, metadata)
         cpu_session = None
         if config["export"].get("cpu_tiled_graph", True):
             cpu_graph = Path(directory) / "cpu_tiled.onnx"
@@ -190,7 +190,7 @@ def export(config, checkpoint=None):
             onnx.save(cpu_variant, cpu_graph)
             package.set_cpu_tiled_graph(cpu_graph)
             cpu_session = ort.InferenceSession(str(cpu_graph), options, providers=["CPUExecutionProvider"])
-        native = ibl.ForwardModel(package) if config["export"]["verify_native"] else None
+        native = ibl.ibeamai.ForwardModel(package) if config["export"]["verify_native"] else None
         rng = np.random.default_rng(42)
         for count in sorted({1, 2, 8, 17, manifest["maximum_layers"] + 3}):
             for batch in (1, 3):

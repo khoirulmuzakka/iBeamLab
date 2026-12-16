@@ -17,7 +17,4 @@ from ._engine import engine
 
 
 def __getattr__(name):
-    if name == "export_package":
-        from .export import export_package
-        return export_package
     return getattr(engine(), name)

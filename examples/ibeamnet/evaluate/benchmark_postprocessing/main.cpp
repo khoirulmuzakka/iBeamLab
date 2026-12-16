@@ -1,9 +1,9 @@
 // Native sequential microbenchmark of the kernels used by ForwardModel::Impl::finish_spectrum.
 // No ONNX execution, Python loop, file I/O or allocation of new workspaces is timed.
-#include <ibeamlab/model/package.h>
-#include <ibeamlab/processing/transforms.h>
-#include <ibeamlab/processing/rebin.h>
-#include <ibeamlab/processing/pileup.h>
+#include <ibeamai/model/package.h>
+#include <ibeamai/processing/transforms.h>
+#include <ibeamcore/processing/rebin.h>
+#include <ibeamcore/processing/pileup.h>
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -14,18 +14,17 @@
 #include <numeric>
 #include <windows.h>
 
-using namespace ibeamlab;
 using Clock=std::chrono::steady_clock;
 volatile double observed=0;
 
 struct Processor {
-    core::Measurement reference,actual;
-    processing::TransformPlan transform;
-    processing::PileupWorkspace workspace;
-    core::Counts counts,scratch,old_edges,new_edges,output,bare,rebinned,scaled,piled;
+    ibeamcore::Measurement reference,actual;
+    ibeamai::processing::TransformPlan transform;
+    ibeamcore::processing::PileupWorkspace workspace;
+    ibeamcore::Counts counts,scratch,old_edges,new_edges,output,bare,rebinned,scaled,piled;
     std::size_t width,destination;
     double tau;
-    Processor(const model::ForwardModelMetadata &f,std::size_t n,std::size_t dest,
+    Processor(const ibeamai::model::ForwardModelMetadata &f,std::size_t n,std::size_t dest,
               double gain,double offset,double exposure,double resolving)
       :reference(f.reference_setup.measurements.at(0)),actual(reference),
        transform(f.output_transform.at(0).transform,n),width(n),destination(dest),tau(resolving) {
@@ -38,18 +37,18 @@ struct Processor {
     void full(std::span<const float> values) {
         counts.assign(values.begin(),values.end());
         transform.apply(std::span<double>(counts));
-        core::validate_counts(counts);
-        core::channel_edges(reference.detector,old_edges);
-        core::channel_edges(actual.detector,new_edges);
+        ibeamcore::validate_counts(counts);
+        ibeamcore::channel_edges(reference.detector,old_edges);
+        ibeamcore::channel_edges(actual.detector,new_edges);
         scratch.resize(destination);
-        processing::rebin(counts,old_edges,new_edges,scratch,processing::Coverage::ZeroOutside);
-        counts.swap(scratch);core::validate_counts(counts);
+        ibeamcore::processing::rebin(counts,old_edges,new_edges,scratch,ibeamcore::processing::Coverage::ZeroOutside);
+        counts.swap(scratch);ibeamcore::validate_counts(counts);
         const double factor=actual.acquisition.particlesSr/reference.acquisition.particlesSr;
         for(auto &v:counts)v*=factor;
-        core::validate_counts(counts);
+        ibeamcore::validate_counts(counts);
         scratch.resize(2*counts.size()-1);
-        processing::apply_pileup(counts,scratch,actual.acquisition.realTime,actual.acquisition.liveTime,tau,workspace);
-        counts.swap(scratch);core::validate_counts(counts);
+        ibeamcore::processing::apply_pileup(counts,scratch,actual.acquisition.realTime,actual.acquisition.liveTime,tau,workspace);
+        counts.swap(scratch);ibeamcore::validate_counts(counts);
         std::copy(counts.begin(),counts.end(),output.begin());
     }
     void prepare_isolated(std::span<const float> values) {
@@ -59,13 +58,13 @@ struct Processor {
         pileup_only();
     }
     void rebin_only() {
-        core::channel_edges(reference.detector,old_edges);core::channel_edges(actual.detector,new_edges);
-        processing::rebin(bare,old_edges,new_edges,rebinned,processing::Coverage::ZeroOutside);
-        core::validate_counts(rebinned);
+        ibeamcore::channel_edges(reference.detector,old_edges);ibeamcore::channel_edges(actual.detector,new_edges);
+        ibeamcore::processing::rebin(bare,old_edges,new_edges,rebinned,ibeamcore::processing::Coverage::ZeroOutside);
+        ibeamcore::validate_counts(rebinned);
     }
     void pileup_only() {
-        processing::apply_pileup(scaled,piled,actual.acquisition.realTime,actual.acquisition.liveTime,tau,workspace);
-        core::validate_counts(piled);
+        ibeamcore::processing::apply_pileup(scaled,piled,actual.acquisition.realTime,actual.acquisition.liveTime,tau,workspace);
+        ibeamcore::validate_counts(piled);
     }
 };
 
@@ -74,15 +73,15 @@ int main(int argc,char **argv) {
         if(argc!=4)throw std::runtime_error("usage: postprocessing_benchmark package input.bin output_directory");
         GROUP_AFFINITY affinity{};affinity.Group=0;affinity.Mask=static_cast<KAFFINITY>(1)<<8;
         const bool pinned=SetThreadGroupAffinity(GetCurrentThread(),&affinity,nullptr)!=0;
-        auto package=model::Package::open(argv[1]);
-        const auto &f=std::get<model::ForwardModelMetadata>(package.metadata.model);
+        auto package=ibeamai::model::Package::open(argv[1]);
+        const auto &f=std::get<ibeamai::model::ForwardModelMetadata>(package.metadata.model);
         if(f.output_spectra.spectra.size()!=1)throw std::runtime_error("Expected one spectrum");
         const auto &steps=f.output_preparation.at(0).steps;
-        if(steps.size()!=3 || !std::holds_alternative<model::Rebin>(steps[0]) ||
-           !std::holds_alternative<model::ExposureScale>(steps[1]) || !std::holds_alternative<model::Pileup>(steps[2]))
+        if(steps.size()!=3 || !std::holds_alternative<ibeamai::model::Rebin>(steps[0]) ||
+           !std::holds_alternative<ibeamai::model::ExposureScale>(steps[1]) || !std::holds_alternative<ibeamai::model::Pileup>(steps[2]))
             throw std::runtime_error("Expected Rebin -> ExposureScale -> Pileup");
-        const auto rebin=std::get<model::Rebin>(steps[0]);
-        const auto pileup=std::get<model::Pileup>(steps[2]);
+        const auto rebin=std::get<ibeamai::model::Rebin>(steps[0]);
+        const auto pileup=std::get<ibeamai::model::Pileup>(steps[2]);
         std::ifstream input(argv[2],std::ios::binary);std::uint64_t samples=0,width=0;
         input.read(reinterpret_cast<char*>(&samples),8);input.read(reinterpret_cast<char*>(&width),8);
         if(samples==0 || width!=f.output_spectra.spectra[0].channels)throw std::runtime_error("Input shape mismatch");

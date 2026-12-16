@@ -65,7 +65,7 @@ find_package(ibeamlab CONFIG REQUIRED)
 target_link_libraries(my_application PRIVATE ibeamlab::ibeamlab)
 ```
 
-Public headers are under [cpp/include/ibeamlab](cpp/include/ibeamlab). See the
+Public headers are under [the native modules](native/README.md). See the
 [build guide](docs/building.md) for optional backends and dependencies.
 
 ### Python package
@@ -89,10 +89,8 @@ in the compiled library. Both language interfaces use the configured C++ runtime
 
 ### Windows source-tree workflow
 
-With SIMNRA installed:
-
 ```powershell
-python -m pip install numpy pybind11 pywin32 tqdm
+python -m pip install numpy pybind11 tqdm torch onnx onnxruntime
 .\compile.bat --release
 python examples/DataGeneration/generate_multilayer.py --extension-dir build/cpu/Release/bin --validate-only
 ```
@@ -100,7 +98,8 @@ python examples/DataGeneration/generate_multilayer.py --extension-dir build/cpu/
 The script prepares cached dependencies, builds and tests the CPU library and
 Python extension in `build/cpu/Release`, and installs to `dist/cpu/Release`.
 Use `compile.bat --release --gpu` for a separate CUDA build. Native ONNX
-inference is always included; SIMNRA is enabled by this Windows script.
+inference is included, and the Windows script builds the SIMNRA backend.
+Use `--simnra-tests` to run the licensed checks with SIMNRA and pywin32 installed.
 See the [build guide](docs/building.md) for runtime dependencies. For interactive source-tree Python usage, add the build's `bin`
 directory to `PYTHONPATH`; restart the kernel after replacing the extension.
 
@@ -116,13 +115,13 @@ A small Python experiment using the synthetic backend:
 ```python
 import ibeamlab as ibl
 
-experiment = ibl.Experiment(
-    ibl.Sample([ibl.Layer(100, {"Si": 0.5, "O": 0.5})]),
-    ibl.ExperimentalSetup([
-        ibl.Measurement("RBS", ibl.Beam("H", 2000)),
+experiment = ibl.ibeamcore.Experiment(
+    ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(100, {"Si": 0.5, "O": 0.5})]),
+    ibl.ibeamcore.ExperimentalSetup([
+        ibl.ibeamcore.Measurement("RBS", ibl.ibeamcore.Beam("H", 2000)),
     ]),
 )
-result = ibl.DummySimulator(channels=5000).simulate(experiment)
+result = ibl.ibeamcore.DummySimulator(channels=5000).simulate(experiment)
 counts = result["RBS"].counts
 ```
 
@@ -132,7 +131,7 @@ Reference projects retain backend-specific settings, including cross-section
 choices; their geometry must agree with the experiment.
 
 C++ backends implement
-[`simulation::Simulator`](cpp/include/ibeamlab/simulation/simulator.h), allowing
+[`ibeamcore::simulation::Simulator`](native/ibeamcore/include/ibeamcore/simulation/simulator.h), allowing
 additional simulators to participate in generation and fitting workflows.
 See the [SIMNRA guide](docs/simnra.md) and [C++ guide](docs/cpp.md).
 
@@ -153,7 +152,7 @@ sample while retaining their individual experimental settings.
 
 Fitting is available through the C++ library and Python API. See the
 [fitting guide](docs/fitting.md), [Python example](examples/Fitting/fit_spectrum.py),
-and [C++ fitting interfaces](cpp/include/ibeamlab/fitting).
+and [C++ fitting interfaces](native/ibeamfit/include/ibeamfit).
 
 ## Machine learning: generate, develop, package, deploy
 
@@ -175,7 +174,7 @@ python examples/DataGeneration/generate_multilayer.py --extension-dir build/cpu/
 
 Use `--validate-only` to check configuration or `--backend dummy` for synthetic
 workflow checks. Output directories must be new. The
-[C++ generation example](cpp/examples/generate.cpp) demonstrates the library API.
+[C++ generation example](native/ibeamai/examples/generate.cpp) demonstrates the library API.
 
 ### Develop and train models
 
@@ -204,7 +203,7 @@ as rebinning, exposure scaling, and pileup. Detector pipelines are independent.
 Load a forward package in Python:
 
 ```python
-forward = ibl.load_model("forward.ibm")
+forward = ibl.ibeamai.load_model("forward.ibm")
 prediction = forward.predict(experiment)
 counts = prediction["RBS"].counts
 ```
@@ -212,11 +211,11 @@ counts = prediction["RBS"].counts
 Load the same package in C++:
 
 ```cpp
-#include <ibeamlab/inference/models.h>
+#include <ibeamai/inference/models.h>
 
-ibeamlab::inference::ForwardModel forward(
-    ibeamlab::model::Package::open("forward.ibm"));
-ibeamlab::simulation::Result prediction;
+ibeamai::inference::ForwardModel forward(
+    ibeamai::model::Package::open("forward.ibm"));
+ibeamcore::simulation::Result prediction;
 forward.predict(experiment, prediction);  // experiment: core::Experiment
 ```
 
@@ -253,13 +252,14 @@ thickness requires a material number density.
 | Path | Contents |
 | --- | --- |
 | `CMakeLists.txt`, `pyproject.toml` | Build entry point and Python packaging |
-| `cpp/` | C++ library, public headers, compiled bindings, examples, and tests |
+| `native/` | C++ modules, public headers, examples, and tests |
+| `bindings/python/` | Python extension glue |
 | `ibeamlab/` | Python API, metadata, datasets, and export utilities |
 | `examples/DataGeneration/` | Multilayer dataset generation |
 | `examples/Fitting/` | Measured-spectrum fitting example |
 | `examples/ibeamnet/` | Forward surrogate development, training, and deployment example |
 | `docs/` | [Building](docs/building.md), [Python](docs/python.md), [C++](docs/cpp.md), [fitting](docs/fitting.md), [testing](docs/testing.md), and [formats](docs/model-format.md) |
-| `tests/`, `.github/workflows/` | Python tests and automated build/integration checks |
+| `bindings/python/tests/`, `.github/workflows/` | Python tests and automated build/integration checks |
 | `xnra/` | SIMNRA reference projects |
 | `old/` | Archived reference implementation |
 

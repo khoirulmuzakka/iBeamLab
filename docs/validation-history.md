@@ -8,7 +8,7 @@ See [testing.md](testing.md) and [simnra.md](simnra.md) for current procedures.
 # Local validation ? 2026-10-27
 
 Environment: Windows x64, MSVC 19.44, Python 3.11, CPU ONNX Runtime 1.22.1.
-All commands use the independent `cpp/CMakeLists.txt`; no legacy library is linked.
+All commands use the independent `native/CMakeLists.txt`; no legacy library is linked.
 
 | Configuration | Result |
 | --- | --- |
@@ -102,7 +102,7 @@ maximum error is approximately 1.82e-11 counts.
 Reproduce the independent diagnostic:
 
 ```console
-python cpp/tests/simnra_precision_probe.py xnra/Ref_NRA_LiCOFNaAlSiPSTiMnFeCoNiCuH_nopu.xnra
+python tools/simnra/simnra_precision_probe.py xnra/Ref_NRA_LiCOFNaAlSiPSTiMnFeCoNiCuH_nopu.xnra
 ```
 
 ## Remaining saved-spectrum discrepancy

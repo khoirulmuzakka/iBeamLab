@@ -1,6 +1,6 @@
 // Time the actual native ForwardModel::predict_batch path, including postprocessing.
-#include <ibeamlab/inference/models.h>
-#include <ibeamlab/simulation/simnra.h>
+#include <ibeamai/inference/models.h>
+#include <simnra/simulator.h>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -15,7 +15,7 @@
 #include <thread>
 #define NOMINMAX
 #include <windows.h>
-using namespace ibeamlab;
+
 using Clock=std::chrono::steady_clock;
 volatile double checksum_value=0;
 struct GpuMemory {
@@ -49,9 +49,9 @@ int main(int argc,char **argv) {
         }
         GROUP_AFFINITY affinity{};affinity.Group=0;affinity.Mask=static_cast<KAFFINITY>(1)<<8;
         const bool pinned=!std::getenv("IBEAMLAB_BENCHMARK_SIMNRA") && SetThreadGroupAffinity(GetCurrentThread(),&affinity,nullptr)!=0;
-        auto package=model::Package::open(argv[1]);
-        const auto &f=std::get<model::ForwardModelMetadata>(package.metadata.model);
-        const auto &schema=std::get<model::LayerInputSchema>(f.input_preparation);
+        auto package=ibeamai::model::Package::open(argv[1]);
+        const auto &f=std::get<ibeamai::model::ForwardModelMetadata>(package.metadata.model);
+        const auto &schema=std::get<ibeamai::model::LayerInputSchema>(f.input_preparation);
         std::ifstream in(argv[2],std::ios::binary);
         std::uint64_t n=0,layers=0,elements=0;
         in.read(reinterpret_cast<char*>(&n),8);in.read(reinterpret_cast<char*>(&layers),8);in.read(reinterpret_cast<char*>(&elements),8);
@@ -60,7 +60,7 @@ int main(int argc,char **argv) {
         in.read(reinterpret_cast<char*>(thickness.data()),thickness.size()*8);
         in.read(reinterpret_cast<char*>(fraction.data()),fraction.size()*8);
         if(!in)throw std::runtime_error("Sample file read failed");
-        std::vector<core::Experiment> inputs(n);
+        std::vector<ibeamcore::Experiment> inputs(n);
         auto setup=f.reference_setup;
         auto &m=setup.measurements.at(0);
         m.acquisition.particlesSr=1e12;
@@ -82,13 +82,13 @@ int main(int argc,char **argv) {
             std::ofstream meta(out/"simnra_metadata.txt");
             constexpr int batch=128;
             for(int workers:{64,128}) {
-                simulation::SimnraConfig config;
+                simnra::Config config;
                 config.methods.push_back({"RBS",reference,m.beam.particle});
                 config.workers=workers;config.fast_calculation=true;config.multithreaded_apartment=true;
-                simulation::SimnraSimulator simulator(config);
+                simnra::Simulator simulator(config);
                 std::cout<<"SIMNRA workers "<<workers<<" initialized"<<std::endl;
                 auto run=[&]{
-                    auto results=simulator.simulate_batch(std::span<const core::Experiment>(inputs).first(batch));
+                    auto results=simulator.simulate_batch(std::span<const ibeamcore::Experiment>(inputs).first(batch));
                     if(results.size()!=batch)throw std::runtime_error("Incomplete SIMNRA batch");
                     for(auto &r:results){if(r.failure)throw std::runtime_error(r.failure->message);
                         if(r.spectra.empty())throw std::runtime_error("No SIMNRA spectrum");
@@ -121,8 +121,8 @@ int main(int argc,char **argv) {
             const char *batch_setting=std::getenv("IBEAMLAB_BENCHMARK_BATCH");
             const int selected_batch=batch_setting?std::stoi(batch_setting):0;
             if(selected_batch && (selected_batch<1 || selected_batch>256))throw std::runtime_error("Invalid batch size");
-            std::vector<std::unique_ptr<inference::ForwardModel>> models;
-            std::vector<std::vector<simulation::Result>> outputs(workers);
+            std::vector<std::unique_ptr<ibeamai::inference::ForwardModel>> models;
+            std::vector<std::vector<ibeamcore::simulation::Result>> outputs(workers);
             std::unique_ptr<GpuMemory> memory;
             std::ofstream memory_csv;
             if(std::getenv("IBEAMLAB_BENCHMARK_MEMORY")) {
@@ -133,14 +133,15 @@ int main(int argc,char **argv) {
             double agreement=0;
             for(int w=0;w<workers;++w) {
                 if(memory && w<gpus && memory->read().free<1536ull*1024*1024)throw std::runtime_error("Stopped before exhausting GPU memory: below 1.5 GiB free");
-                inference::InferenceOptions options;
-                options.execution_provider=w<gpus?inference::ExecutionProvider::Cuda:inference::ExecutionProvider::Cpu;
+                ibeamai::inference::InferenceOptions options;
+                options.execution_provider = w < gpus ? ibeamai::inference::ExecutionProvider::Cuda
+                                                      : ibeamai::inference::ExecutionProvider::Cpu;
                 options.intra_op_threads=w<gpus?1:cpu_threads;options.inter_op_threads=1;options.allow_tf32=false;
-                models.push_back(std::make_unique<inference::ForwardModel>(package,options));
+                models.push_back(std::make_unique<ibeamai::inference::ForwardModel>(package,options));
                 const auto initial_batch=memory?static_cast<std::size_t>(selected_batch?selected_batch:128):n;
                 outputs[w].resize(n);
                 for(int warm=0;warm<(memory?5:1);++warm)models[w]->predict_batch(
-                    std::span<const core::Experiment>(inputs).first(initial_batch),std::span<simulation::Result>(outputs[w]).first(initial_batch));
+                    std::span<const ibeamcore::Experiment>(inputs).first(initial_batch),std::span<ibeamcore::simulation::Result>(outputs[w]).first(initial_batch));
                 if(memory){auto info=memory->read();memory_csv<<std::min(w+1,gpus)<<','<<std::max(0,w+1-gpus)<<','<<info.total<<','<<info.used<<','<<info.free<<std::endl;}
                 if(w)for(std::size_t i=0;i<initial_batch;++i) {
                     double error=0,total=0;
@@ -174,11 +175,11 @@ int main(int argc,char **argv) {
                     if(active)try {
                         if(warm_iterations) {
                             for(int i=0;i<warm_iterations;++i)models[w]->predict_batch(
-                                std::span<const core::Experiment>(inputs).first(batch),std::span<simulation::Result>(outputs[w]).first(batch));
+                                std::span<const ibeamcore::Experiment>(inputs).first(batch),std::span<ibeamcore::simulation::Result>(outputs[w]).first(batch));
                         } else {
                             while(Clock::now()<deadline) {
-                                models[w]->predict_batch(std::span<const core::Experiment>(inputs).first(batch),
-                                    std::span<simulation::Result>(outputs[w]).first(batch));
+                                models[w]->predict_batch(std::span<const ibeamcore::Experiment>(inputs).first(batch),
+                                    std::span<ibeamcore::simulation::Result>(outputs[w]).first(batch));
                                 ++completed[w];
                             }
                         }
@@ -224,13 +225,13 @@ int main(int argc,char **argv) {
             const char *worker_setting=std::getenv("IBEAMLAB_BENCHMARK_WORKERS");
             const int workers=worker_setting?std::atoi(worker_setting):4;
             if(workers!=4 && workers!=8)throw std::runtime_error("Concurrent workers must be 4 or 8");
-            inference::InferenceOptions options;options.execution_provider=inference::ExecutionProvider::Cuda;
+            ibeamai::inference::InferenceOptions options;options.execution_provider=ibeamai::inference::ExecutionProvider::Cuda;
             options.intra_op_threads=1;options.inter_op_threads=1;options.allow_tf32=false;
-            std::vector<std::unique_ptr<inference::ForwardModel>> models;
-            std::vector<std::vector<simulation::Result>> outputs(workers);
+            std::vector<std::unique_ptr<ibeamai::inference::ForwardModel>> models;
+            std::vector<std::vector<ibeamcore::simulation::Result>> outputs(workers);
             double agreement=0;
             for(int w=0;w<workers;++w) {
-                models.push_back(std::make_unique<inference::ForwardModel>(package,options));
+                models.push_back(std::make_unique<ibeamai::inference::ForwardModel>(package,options));
                 outputs[w].resize(n);models[w]->predict_batch(inputs,outputs[w]);
                 if(w)for(std::size_t i=0;i<n;++i) {
                     double error=0,total=0;
@@ -259,8 +260,8 @@ int main(int argc,char **argv) {
                     start_barrier.arrive_and_wait();if(stop)break;
                     if(w<active)try {
                         for(int i=0;i<iterations;++i)
-                            models[w]->predict_batch(std::span<const core::Experiment>(inputs).first(batch),
-                                std::span<simulation::Result>(outputs[w]).first(batch));
+                            models[w]->predict_batch(std::span<const ibeamcore::Experiment>(inputs).first(batch),
+                                std::span<ibeamcore::simulation::Result>(outputs[w]).first(batch));
                         checksums[w]=outputs[w][0].spectra[0].counts[100];
                     } catch(const std::exception &e){errors[w]=e.what();failed=true;}
                     finish_barrier.arrive_and_wait();
@@ -304,19 +305,19 @@ int main(int argc,char **argv) {
         if(std::getenv("IBEAMLAB_BENCHMARK_DIAGNOSTIC")) {
             std::ofstream diagnostic(out/"diagnostic.csv");diagnostic<<std::setprecision(12);
             diagnostic<<"tf32,scope,batch,repetition,iterations,elapsed_seconds,seconds_per_batch,spectra_per_second\n";
-            struct Task {int batch;inference::PredictionDomain domain;};
+            struct Task {int batch;ibeamai::inference::PredictionDomain domain;};
             std::vector<Task> tasks;
             for(int batch:{8,16,32,64,128,256})
-                for(auto domain:{inference::PredictionDomain::Reference,inference::PredictionDomain::Measurement})
+                for(auto domain:{ibeamai::inference::PredictionDomain::Reference,ibeamai::inference::PredictionDomain::Measurement})
                     tasks.push_back({batch,domain});
             for(bool tf32:{false,true}) {
-                inference::InferenceOptions options;options.execution_provider=inference::ExecutionProvider::Cuda;
+                ibeamai::inference::InferenceOptions options;options.execution_provider=ibeamai::inference::ExecutionProvider::Cuda;
                 options.intra_op_threads=1;options.inter_op_threads=1;options.allow_tf32=tf32;
-                inference::ForwardModel model(package,options);
-                std::vector<simulation::Result> outputs(n);
+                ibeamai::inference::ForwardModel model(package,options);
+                std::vector<ibeamcore::simulation::Result> outputs(n);
                 auto run=[&](const Task &task) {
-                    model.predict_batch(std::span<const core::Experiment>(inputs).first(task.batch),
-                        std::span<simulation::Result>(outputs).first(task.batch),task.domain);
+                    model.predict_batch(std::span<const ibeamcore::Experiment>(inputs).first(task.batch),
+                        std::span<ibeamcore::simulation::Result>(outputs).first(task.batch),task.domain);
                 };
                 for(const auto &task:tasks)for(int i=0;i<15;++i)run(task);
                 std::mt19937 rng(2117);
@@ -331,7 +332,7 @@ int main(int argc,char **argv) {
                         const double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
                         const double batch_time=elapsed/iterations;
                         checksum_value=checksum_value+outputs[0].spectra[0].counts[100];
-                        diagnostic<<tf32<<','<<(task.domain==inference::PredictionDomain::Reference?"reference":"full")<<','
+                        diagnostic<<tf32<<','<<(task.domain==ibeamai::inference::PredictionDomain::Reference?"reference":"full")<<','
                             <<task.batch<<','<<repeat<<','<<iterations<<','<<elapsed<<','<<batch_time<<','<<task.batch/batch_time<<'\n';
                         diagnostic.flush();
                     }
@@ -348,22 +349,22 @@ int main(int argc,char **argv) {
         std::ofstream checks(out/"agreement.csv");checks<<"provider,batch,maximum_relative_l1_vs_cpu1\n";
         std::vector<std::vector<double>> cpu_reference;
         constexpr int warmup=5,repetitions=7;
-        struct Config{const char *name;inference::ExecutionProvider provider;int threads;};
-        const Config configs[]={{"cpu_1thread",inference::ExecutionProvider::Cpu,1},
-            {"cpu_8threads",inference::ExecutionProvider::Cpu,8},{"cuda",inference::ExecutionProvider::Cuda,1}};
+        struct Config{const char *name;ibeamai::inference::ExecutionProvider provider;int threads;};
+        const Config configs[]={{"cpu_1thread",ibeamai::inference::ExecutionProvider::Cpu,1},
+            {"cpu_8threads",ibeamai::inference::ExecutionProvider::Cpu,8},{"cuda",ibeamai::inference::ExecutionProvider::Cuda,1}};
         for(const auto &config:configs) {
-            inference::InferenceOptions options;options.execution_provider=config.provider;
+            ibeamai::inference::InferenceOptions options;options.execution_provider=config.provider;
             options.intra_op_threads=config.threads;options.inter_op_threads=1;
             options.device_id=0;options.allow_tf32=false;options.apply_pileup=true;
-            inference::ForwardModel model(package,options);
-            std::vector<simulation::Result> outputs(n);
+            ibeamai::inference::ForwardModel model(package,options);
+            std::vector<ibeamcore::simulation::Result> outputs(n);
             const auto run=[&](int batch) {
-                model.predict_batch(std::span<const core::Experiment>(inputs).first(batch),
-                                    std::span<simulation::Result>(outputs).first(batch));
+                model.predict_batch(std::span<const ibeamcore::Experiment>(inputs).first(batch),
+                                    std::span<ibeamcore::simulation::Result>(outputs).first(batch));
             };
             run(256);
             double maximum_error=0;
-            if(config.provider==inference::ExecutionProvider::Cpu && config.threads==1) {
+            if(config.provider==ibeamai::inference::ExecutionProvider::Cpu && config.threads==1) {
                 for(auto &r:outputs)cpu_reference.push_back(r.spectra.at(0).counts);
             } else {
                 for(std::size_t i=0;i<n;++i) {

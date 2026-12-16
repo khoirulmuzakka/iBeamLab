@@ -16,6 +16,7 @@ keywords = [
 ]
 dependencies = [
   "numpy>=1.24",
+  "tomli>=2; python_version < '3.11'",
   "tqdm>=4.66",
 ]
 classifiers = [
@@ -50,8 +51,8 @@ cmake.args = [
   "-DIBEAMLAB_BUILD_EXAMPLES=OFF",
 ]
 wheel.packages = ["ibeamlab"]
-sdist.include = ["licenses/**", "tools/*.py", "compile.bat", "package_gpu_runtime.bat", "CMakeLists.txt", "README.md", "cmake/**", "docs/**", "cpp/CMakeLists.txt", "cpp/src/**", "cpp/include/**", "cpp/python/**", "ibeamlab/**", "tests/**", "examples/**"]
-sdist.exclude = [".dependencies/**", "dist/**", "old/**", "build*/**", "cpp/build*/**", "xnra/**"]
+sdist.include = ["licenses/**", "tools/*.py", "compile.bat", "package_gpu_runtime.bat", "CMakeLists.txt", "README.md", "cmake/**", "docs/**", "native/**", "bindings/python/**", "ibeamlab/**", "examples/**"]
+sdist.exclude = [".dependencies/**", "dist/**", "old/**", "build*/**", "xnra/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

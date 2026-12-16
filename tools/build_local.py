@@ -19,6 +19,8 @@ def main():
         configs.add_argument("--" + name, action="store_const", const=name, dest="config")
     parser.set_defaults(config="release")
     parser.add_argument("--gpu", action="store_true", help="Build CUDA-capable inference")
+    parser.add_argument("--simnra-tests", action="store_true", help="Run licensed SIMNRA comparisons")
+    parser.add_argument("--benchmark-tests", action="store_true", help="Run allocation regression checks")
     parser.add_argument("--onnx-root", type=Path, help="Use an existing SDK without downloading")
     parser.add_argument("--parallel", type=int, default=min(8, os.cpu_count() or 2))
     args = parser.parse_args()
@@ -26,7 +28,10 @@ def main():
         parser.error("Use CMake directly on non-Windows platforms")
     if args.parallel < 1:
         parser.error("--parallel must be positive")
-    for module in ("numpy", "pybind11", "pythoncom", "tqdm", "torch", "onnx", "onnxruntime"):
+    modules = ["numpy", "pybind11", "tqdm", "torch", "onnx", "onnxruntime"]
+    if args.simnra_tests:
+        modules.append("pythoncom")
+    for module in modules:
         try:
             importlib.import_module(module)
         except ImportError as error:
@@ -49,7 +54,11 @@ def main():
          f"-DPython_EXECUTABLE={sys.executable}", "-DBUILD_SHARED_LIBS=ON",
          "-DIBEAMLAB_BUILD_TESTS=ON", "-DIBEAMLAB_BUILD_PYTHON=ON",
          "-DIBEAMLAB_BUILD_EXAMPLES=ON", "-DIBEAMLAB_BUILD_BENCHMARKS=ON",
-         "-DIBEAMLAB_ENABLE_SIMNRA=ON", "-DIBEAMLAB_REQUIRE_SIMNRA_TEST_RUNTIME=ON",
+         "-DIBEAMLAB_ENABLE_SIMNRA=ON",
+         f"-DIBEAMLAB_BUILD_SIMNRA_TESTS={'ON' if args.simnra_tests else 'OFF'}",
+         f"-DIBEAMLAB_REQUIRE_SIMNRA_TEST_RUNTIME={'ON' if args.simnra_tests else 'OFF'}",
+         "-DIBEAMLAB_CHECK_SAVED_SIMNRA_SPECTRA=OFF",
+         f"-DIBEAMLAB_TEST_BENCHMARKS={'ON' if args.benchmark_tests else 'OFF'}",
          f"-DIBEAMLAB_ONNX_PROVIDER={provider}", f"-DONNXRUNTIME_ROOT={sdk}"], environment)
     run(["cmake", "--build", build, "--config", config, "--parallel", args.parallel], environment)
     run(["ctest", "--test-dir", build, "-C", config, "--no-tests=error", "--output-on-failure"], environment)

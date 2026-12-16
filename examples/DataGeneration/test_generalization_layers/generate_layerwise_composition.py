@@ -128,7 +128,7 @@ def main():
     m=replace(m,detector=replace(m.detector,calibration_linear=acq['calibration_linear'],calibration_offset=acq['calibration_offset']))
     start=time.perf_counter()
     try:
-        with ibl.SimnraSimulator([ibl.SimnraMethod('RBS',reference,m.beam.particle)],workers=args.workers,
+        with ibl.ibeamsim.SimnraSimulator([ibl.ibeamsim.SimnraMethod('RBS',reference,m.beam.particle)],workers=args.workers,
             multithreaded_apartment=base.multithreaded_apartment,fast_calculation=base.fast_calculation) as simulator:
             for k in COUNTS:
                 key=f'layerwise_groups/elements_{k:02d}'
@@ -137,10 +137,10 @@ def main():
                 for first in range(0,500,args.workers):
                     experiments=[]
                     for i in range(first,min(first+args.workers,500)):
-                        sample=ibl.Sample([ibl.Layer(float(t),dict(zip(shared['elements'].tolist(),c)))
+                        sample=ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(float(t),dict(zip(shared['elements'].tolist(),c)))
                             for t,c in zip(shared['thicknesses'][i],arrays['concentrations'][i])])
-                        measurement=replace(m,acquisition=ibl.Acquisition(acq['particles_sr'],acq['real_time'],float(shared['live_time'][i])))
-                        experiments.append(ibl.Experiment(sample,ibl.ExperimentalSetup([measurement])))
+                        measurement=replace(m,acquisition=ibl.ibeamcore.Acquisition(acq['particles_sr'],acq['real_time'],float(shared['live_time'][i])))
+                        experiments.append(ibl.ibeamcore.Experiment(sample,ibl.ibeamcore.ExperimentalSetup([measurement])))
                     results=simulator.simulate_batch(experiments);assert len(results)==len(experiments)
                     for result in results:
                         if result.failed:raise RuntimeError(str(result.failure))

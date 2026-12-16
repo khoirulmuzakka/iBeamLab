@@ -1,6 +1,6 @@
 // Isolated ONNX execution using the same Session implementation as native inference.
 #include "session.h"
-#include <ibeamlab/inference/models.h>
+#include <ibeamai/inference/models.h>
 #include <windows.h>
 #include <chrono>
 #include <fstream>
@@ -20,7 +20,7 @@ int main(int argc,char **argv) {
         }
         GROUP_AFFINITY affinity{};affinity.Mask=static_cast<KAFFINITY>(1)<<8;
         if(!SetThreadGroupAffinity(GetCurrentThread(),&affinity,nullptr))throw std::runtime_error("Affinity failed");
-        auto p=ibeamlab::model::Package::open(argv[1]);
+        auto p=ibeamai::model::Package::open(argv[1]);
         const std::filesystem::path out=argv[3];
         std::ofstream graph(out/"model.onnx",std::ios::binary);graph.write(reinterpret_cast<const char*>(p.graph.data()),p.graph.size());graph.close();
         std::ifstream in(argv[2],std::ios::binary);std::uint64_t n,l,e;
@@ -32,9 +32,9 @@ int main(int argc,char **argv) {
         for(int b=0;b<batch;++b)for(std::size_t j=0;j<l;++j)for(std::size_t k=0;k<e;++k)x[(b*l+j)*e+k]=static_cast<float>(t[b*l+j]*c[(b*l+j)*e+k]*.0001);
         std::ofstream csv(out/"graph.csv");csv<<std::setprecision(12)<<"provider,threads,repetition,iterations,elapsed_seconds,spectra_per_second\n";
         using Clock=std::chrono::steady_clock;
-        const auto &metadata=std::get<ibeamlab::model::ForwardModelMetadata>(p.metadata.model);
-        const auto &schema=std::get<ibeamlab::model::LayerInputSchema>(metadata.input_preparation);
-        std::vector<ibeamlab::core::Experiment> experiments(batch);
+        const auto &metadata=std::get<ibeamai::model::ForwardModelMetadata>(p.metadata.model);
+        const auto &schema=std::get<ibeamai::model::LayerInputSchema>(metadata.input_preparation);
+        std::vector<ibeamcore::Experiment> experiments(batch);
         for(int b=0;b<batch;++b) {
             auto &input=experiments[b];input.setup=metadata.reference_setup;
             auto &a=input.setup.measurements.at(0).acquisition;
@@ -45,9 +45,9 @@ int main(int argc,char **argv) {
             }
         }
         for(bool gpu:{false,true}) {
-            ibeamlab::inference::InferenceOptions opt;opt.execution_provider=gpu?ibeamlab::inference::ExecutionProvider::Cuda:ibeamlab::inference::ExecutionProvider::Cpu;
+            ibeamai::inference::InferenceOptions opt;opt.execution_provider=gpu?ibeamai::inference::ExecutionProvider::Cuda:ibeamai::inference::ExecutionProvider::Cpu;
             opt.intra_op_threads=gpu?1:4;opt.inter_op_threads=1;opt.allow_tf32=false;
-            ibeamlab::inference::detail::Session session(p,opt);
+            ibeamai::inference::detail::Session session(p,opt);
             auto run=[&]{session.run(x,y,batch,l);};
             for(int i=0;i<15;++i)run();
             for(int r=0;r<7;++r) {
@@ -61,9 +61,9 @@ int main(int argc,char **argv) {
         }
         // Separate single-instance complete-prediction measurements, no other resident sessions.
         for(bool gpu:{false,true}) {
-            ibeamlab::inference::InferenceOptions opt;opt.execution_provider=gpu?ibeamlab::inference::ExecutionProvider::Cuda:ibeamlab::inference::ExecutionProvider::Cpu;
+            ibeamai::inference::InferenceOptions opt;opt.execution_provider=gpu?ibeamai::inference::ExecutionProvider::Cuda:ibeamai::inference::ExecutionProvider::Cpu;
             opt.intra_op_threads=gpu?1:4;opt.inter_op_threads=1;opt.allow_tf32=false;
-            ibeamlab::inference::ForwardModel model(p,opt);std::vector<ibeamlab::simulation::Result> results(batch);
+            ibeamai::inference::ForwardModel model(p,opt);std::vector<ibeamcore::simulation::Result> results(batch);
             auto run=[&]{model.predict_batch(experiments,results);};
             for(int i=0;i<15;++i)run();
             for(int r=0;r<7;++r) {auto start=Clock::now();run();double probe=std::chrono::duration<double>(Clock::now()-start).count();

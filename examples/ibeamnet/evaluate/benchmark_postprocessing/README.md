@@ -188,7 +188,7 @@ batch sizes: 8, 16, 32, 64, 128, 256.
 ## Postprocessing-only measurement
 
 `main.cpp` benchmarks the native kernel sequence used by
-`ForwardModel::Impl::finish_spectrum` in `cpp/src/inference/models.cpp`, without
+`ForwardModel::Impl::finish_spectrum` in `native/ibeamai/src/inference/models.cpp`, without
 executing ONNX. It reproduces the float-to-double copy, packaged numerical output
 transform, per-call channel-edge construction, rebinning, exposure scaling, pair-sum
 pileup/live-time correction, validation and final result copy. It calls the same

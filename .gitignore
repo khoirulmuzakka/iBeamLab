@@ -3,6 +3,7 @@
 # CMake and native build trees
 /build/
 /build-*/
+/native/build*/
 /cmake-build-*/
 /out/
 /install/
@@ -26,6 +27,11 @@ rules.ninja
 *.vcxproj.filters
 *.vcxproj.user
 *.xcodeproj/
+
+# Local Clang tooling state
+**/.cache/clangd/
+.clangd/
+clang-tidy-fixes.yaml
 
 # Native compiler and linker outputs
 *.obj
@@ -74,8 +80,6 @@ wheelhouse/
 .hypothesis/
 .pytype/
 .pyre/
-.cache/clangd/
-.clangd/
 coverage.xml
 
 # Local Python environments
@@ -107,9 +111,9 @@ failures.ibd
 *.tgz
 *.onnx
 *.onnx.data
-!/cpp/tests/fixtures/*.onnx
-!native/tests/data/**/*.onnx
-!native/tests/data/**/*.onnx.data
+!/native/ibeamai/tests/fixtures/*.onnx
+!native/ibeamai/tests/data/**/*.onnx
+!native/ibeamai/tests/data/**/*.onnx.data
 
 # Notebook, IDE, and operating-system state
 .ipynb_checkpoints/

@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 import ibeamlab as ibl
 
 
-class PythonSimulator(ibl.Simulator):
+class PythonSimulator(ibl.ibeamcore.Simulator):
     def __init__(self, channels=128):
         self.channels = np.arange(channels, dtype=np.float64)
 
@@ -39,11 +39,11 @@ def main():
     args = parser.parse_args()
     if args.extension_dir:
         sys.path.insert(0, str(args.extension_dir.resolve()))
-    measurement = ibl.Measurement("RBS", ibl.Beam("4He", 2000), ibl.Detector(
-        geometry=ibl.Geometry(incidence_angle=0, exit_angle=15, scattering_angle=165)))
-    experiment = ibl.Experiment(ibl.Sample([ibl.Layer(100, {"Si": 1})]),
-                                ibl.ExperimentalSetup([measurement]))
-    plan = ibl.GenerationPlan(experiment, [ibl.vary.layer_thickness(layer=0, bounds=(50, 200))])
+    measurement = ibl.ibeamcore.Measurement("RBS", ibl.ibeamcore.Beam("4He", 2000), ibl.ibeamcore.Detector(
+        geometry=ibl.ibeamcore.Geometry(incidence_angle=0, exit_angle=15, scattering_angle=165)))
+    experiment = ibl.ibeamcore.Experiment(ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(100, {"Si": 1})]),
+                                ibl.ibeamcore.ExperimentalSetup([measurement]))
+    plan = ibl.ibeamai.GenerationPlan(experiment, [ibl.ibeamcore.vary.layer_thickness(layer=0, bounds=(50, 200))])
     backend = PythonSimulator()
     summary = plan.generate(plan.sample_uniform(8, seed=42), backend, args.output,
                             batch_size=4, progress=lambda done, total: print(f"{done}/{total}"))

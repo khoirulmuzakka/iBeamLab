@@ -56,13 +56,13 @@ class Configuration:
     compound: CompoundSampling
     shared_random_elements: RandomElementSampling
     random_elements: RandomElementSampling
-    setup: ibl.ExperimentalSetup
+    setup: ibl.ibeamcore.ExperimentalSetup
     methods: tuple
     backend: str
     workers: int
     channels: int
     records_per_shard: int
-    failure_policy: ibl.FailurePolicy
+    failure_policy: ibl.ibeamai.FailurePolicy
     multithreaded_apartment: bool = True
     batch_size: int = 512
     fast_calculation: bool = False
@@ -84,14 +84,14 @@ class Configuration:
         """Layer-major columns: thickness, then each element's atomic fraction."""
         composition = dict.fromkeys(self.elements, 1 / len(self.elements))
         thickness = self.thickness.maximum_for(layer_count, self.maximum_layers) / layer_count
-        reference = ibl.Experiment(ibl.Sample([
-            ibl.Layer(thickness, composition) for _ in range(layer_count)
+        reference = ibl.ibeamcore.Experiment(ibl.ibeamcore.Sample([
+            ibl.ibeamcore.Layer(thickness, composition) for _ in range(layer_count)
         ]), self.setup)
         parameters = []
         for layer in range(layer_count):
-            parameters.append(ibl.vary.layer_thickness(layer=layer, bounds=(0, self.thickness.maximum_total)))
-            parameters.extend(ibl.vary.concentration(symbol, layer=layer, bounds=(0, 1)) for symbol in self.elements)
-        return ibl.GenerationPlan(reference, parameters)
+            parameters.append(ibl.ibeamcore.vary.layer_thickness(layer=layer, bounds=(0, self.thickness.maximum_total)))
+            parameters.extend(ibl.ibeamcore.vary.concentration(symbol, layer=layer, bounds=(0, 1)) for symbol in self.elements)
+        return ibl.ibeamai.GenerationPlan(reference, parameters)
 
     def rows(self, layer_count):
         """Materialize one layer-count system at a time, preserving named RNG streams."""
@@ -152,8 +152,8 @@ class Configuration:
             (self.output / "generation.toml").write_bytes(self.source.read_bytes())
             _json(self.output / "generation.resolved.json", self.resolved())
             with ExitStack() as stack:
-                simulator = (ibl.DummySimulator(self.channels) if self.backend == "dummy" else
-                    stack.enter_context(ibl.SimnraSimulator(self.methods, workers=self.workers,
+                simulator = (ibl.ibeamcore.DummySimulator(self.channels) if self.backend == "dummy" else
+                    stack.enter_context(ibl.ibeamsim.SimnraSimulator(self.methods, workers=self.workers,
                         multithreaded_apartment=self.multithreaded_apartment,
                         fast_calculation=self.fast_calculation)))
                 completed = 0
@@ -262,9 +262,9 @@ def load_configuration(path):
     validate_methods(compound, shared, layerwise, elements)
     measurements = []
     for m in raw["experiment"]["measurements"]:
-        measurements.append(ibl.Measurement(m["label"], ibl.Beam(**m["beam"]),
-            ibl.Detector(**m.get("detector", {})), ibl.Acquisition(**m.get("acquisition", {}))))
-    setup = ibl.ExperimentalSetup(measurements)
+        measurements.append(ibl.ibeamcore.Measurement(m["label"], ibl.ibeamcore.Beam(**m["beam"]),
+            ibl.ibeamcore.Detector(**m.get("detector", {})), ibl.ibeamcore.Acquisition(**m.get("acquisition", {}))))
+    setup = ibl.ibeamcore.ExperimentalSetup(measurements)
     simulation = raw["simulation"]
     mta = simulation.get("multithreaded_apartment", True)
     if not isinstance(mta, bool):
@@ -275,7 +275,7 @@ def load_configuration(path):
     backend = simulation["backend"]
     if backend not in ("simnra", "dummy"):
         raise ValueError("simulation.backend must be simnra or dummy")
-    methods = tuple(ibl.SimnraMethod(m["measurement"],
+    methods = tuple(ibl.ibeamsim.SimnraMethod(m["measurement"],
         (source.parent / m["reference_file"]).resolve(), m["particle"])
         for m in simulation.get("methods", []))
     if backend == "simnra":
@@ -288,7 +288,7 @@ def load_configuration(path):
                 measurement = replace(measurement, detector=replace(measurement.detector,
                     geometry=by_label[measurement.label].reference_geometry()))
             actual.append(measurement)
-        setup = ibl.ExperimentalSetup(actual)
+        setup = ibl.ibeamcore.ExperimentalSetup(actual)
     if methods or backend == "simnra":
         particles = {m.label: m.beam.particle for m in setup.measurements}
         if len(methods) != len(particles) or {m.measurement: m.particle for m in methods} != particles:
@@ -310,5 +310,5 @@ def load_configuration(path):
         methods, backend, _integer(simulation.get("workers", 1), "workers", 1, 256),
         _integer(simulation.get("channels", 5000), "channels", 1),
         _integer(output.get("records_per_shard", 64), "records_per_shard", 1, 100000),
-        ibl.FailurePolicy(simulation.get("failure_policy", "stop").upper()), mta,
+        ibl.ibeamai.FailurePolicy(simulation.get("failure_policy", "stop").upper()), mta,
         _integer(simulation.get("batch_size", 512), "batch_size", 1, 4096), fast)

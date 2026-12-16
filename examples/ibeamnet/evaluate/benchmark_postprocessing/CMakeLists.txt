@@ -4,7 +4,7 @@ get_filename_component(IBEAMLAB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../.." A
 add_executable(postprocessing_benchmark main.cpp)
 target_compile_features(postprocessing_benchmark PRIVATE cxx_std_20)
 target_compile_definitions(postprocessing_benchmark PRIVATE IBEAMLAB_SHARED)
-target_include_directories(postprocessing_benchmark PRIVATE "${IBEAMLAB_ROOT}/cpp/include")
+target_include_directories(postprocessing_benchmark PRIVATE "${IBEAMLAB_ROOT}/native/ibeamcore/include" "${IBEAMLAB_ROOT}/native/ibeamsim/include" "${IBEAMLAB_ROOT}/native/ibeamai/include" "${IBEAMLAB_ROOT}/native/ibeamfit/include")
 target_link_libraries(postprocessing_benchmark PRIVATE "${IBEAMLAB_ROOT}/build/cuda/Release/lib/ibeamlab.lib")
 if(MSVC)
   target_compile_options(postprocessing_benchmark PRIVATE /O2 /W4)
@@ -12,7 +12,10 @@ endif()
 add_executable(inference_benchmark inference.cpp)
 target_compile_features(inference_benchmark PRIVATE cxx_std_20)
 target_compile_definitions(inference_benchmark PRIVATE IBEAMLAB_SHARED)
-target_include_directories(inference_benchmark PRIVATE "${IBEAMLAB_ROOT}/cpp/include")
+target_include_directories(inference_benchmark PRIVATE
+  "${IBEAMLAB_ROOT}/native/ibeamcore/include"
+  "${IBEAMLAB_ROOT}/native/ibeamai/include"
+  "${IBEAMLAB_ROOT}/native/external/simnra/include")
 target_link_libraries(inference_benchmark PRIVATE "${IBEAMLAB_ROOT}/build/cuda/Release/lib/ibeamlab.lib")
 if(MSVC)
   target_compile_options(inference_benchmark PRIVATE /O2 /W4)
@@ -23,10 +26,10 @@ foreach(runtime ibeamlab minion onnxruntime onnxruntime_providers_shared onnxrun
       "${IBEAMLAB_ROOT}/build/cuda/Release/bin/${runtime}.dll"
       "$<TARGET_FILE_DIR:inference_benchmark>")
 endforeach()
-add_executable(graph_benchmark graph.cpp "${IBEAMLAB_ROOT}/cpp/src/inference/session.cpp")
+add_executable(graph_benchmark graph.cpp "${IBEAMLAB_ROOT}/native/ibeamai/src/inference/session.cpp")
 target_compile_features(graph_benchmark PRIVATE cxx_std_20)
 target_compile_definitions(graph_benchmark PRIVATE IBEAMLAB_SHARED IBEAMLAB_HAS_CUDA NOMINMAX)
-target_include_directories(graph_benchmark PRIVATE "${IBEAMLAB_ROOT}/cpp/include" "${IBEAMLAB_ROOT}/cpp/src/inference"
+target_include_directories(graph_benchmark PRIVATE "${IBEAMLAB_ROOT}/native/ibeamcore/include" "${IBEAMLAB_ROOT}/native/ibeamsim/include" "${IBEAMLAB_ROOT}/native/ibeamai/include" "${IBEAMLAB_ROOT}/native/ibeamfit/include" "${IBEAMLAB_ROOT}/native/ibeamai/src/inference"
   "${IBEAMLAB_ROOT}/.dependencies/onnxruntime/1.25.1/cuda/buildTransitive/native/include")
 target_link_libraries(graph_benchmark PRIVATE "${IBEAMLAB_ROOT}/build/cuda/Release/lib/ibeamlab.lib"
   "${IBEAMLAB_ROOT}/.dependencies/onnxruntime/1.25.1/cuda/runtimes/win-x64/native/onnxruntime.lib")

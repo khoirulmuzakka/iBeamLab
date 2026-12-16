@@ -1,7 +1,6 @@
 """Load the compiled extension on first use, preserving dependency load errors."""
 from functools import lru_cache
 from importlib import import_module
-from .exceptions import NativeExtensionError
 
 
 @lru_cache(maxsize=1)
@@ -17,6 +16,8 @@ def engine():
     except ModuleNotFoundError as error:
         if error.name != "_ibeamlab":
             raise
+        from .ibeamcore.exceptions import NativeExtensionError
+
         raise NativeExtensionError(
             "The iBeamLab extension is unavailable. Install the package or add "
             "the CMake build/bin directory to PYTHONPATH."

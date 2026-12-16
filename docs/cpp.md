@@ -1,7 +1,7 @@
 # C++ API and scientific contracts
 
 Build and install through the root project; see [building.md](building.md).
-Public headers live under cpp/include/ibeamlab and document units and ownership.
+Public headers live under the native modules in their module-specific include directories and document units and ownership.
 Consumers link the exported target ibeamlab::ibeamlab.
 
 ## Modules
@@ -117,13 +117,13 @@ Inference tuning is shared by forward/inverse models and is not serialized in
 scientific model packages:
 
 ```cpp
-#include <ibeamlab/inference/models.h>
-ibeamlab::inference::InferenceOptions options;
-options.execution_provider = ibeamlab::inference::ExecutionProvider::Cuda;
+#include <ibeamai/inference/models.h>
+ibeamai::inference::InferenceOptions options;
+options.execution_provider = ibeamai::inference::ExecutionProvider::Cuda;
 options.device_id = 0;
 options.intra_op_threads = 1;
 options.enable_graph_optimizations = true;
-ibeamlab::inference::ForwardModel model(std::move(package), options);
+ibeamai::inference::ForwardModel model(std::move(package), options);
 model.predict(experiment, reusable_output);
 ```
 
@@ -143,24 +143,24 @@ CUDA also executes supported host control operators where needed. FP32 is the
 default (`allow_tf32=false`). Tensor wrappers borrow host storage and are reused
 until pointer or shape changes; CUDA device storage is managed by ORT's arena.
 
-The [C++ generation example](../cpp/examples/generate.cpp) shows constructing
+The [C++ generation example](../native/ibeamai/examples/generate.cpp) shows constructing
 an experiment, declaring parameter columns and writing a dataset. Build it
 with IBEAMLAB_BUILD_EXAMPLES=ON from the root.
 
 See [model-format.md](model-format.md) for the package contract and the public
-[metadata header](../cpp/include/ibeamlab/model/metadata.h) for directional schemas
+[metadata header](../native/ibeamai/include/ibeamai/model/metadata.h) for directional schemas
 and processing descriptors.
 
 ### Isotope compositions
 
-`core::Isotope` stores a positive `massNumber` and a `fraction`. The containing
+`ibeamcore::Isotope` stores a positive `massNumber` and a `fraction`. The containing
 `Species.element` supplies the atomic identity. Empty `Species.isotopes` means
-natural composition. `core::natural_isotopes(element)`, `isotope_data(element)`
-and `resolved_isotopes(species)` in `<ibeamlab/core/isotopes.h>` return immutable
+natural composition. `ibeamcore::natural_isotopes(element)`, `isotope_data(element)`
+and `resolved_isotopes(species)` in `<ibeamcore/isotopes.h>` return immutable
 views without allocating. Explicit mixtures are validated against the database;
 no natural default is invented for elements without a defined mixture.
 
-`model::LayerInputSchema::isotope_compositions` supplies optional
+`ibeamai::model::LayerInputSchema::isotope_compositions` supplies optional
 `ElementComposition` assumptions. Packages store resolved mixtures for all input
 elements. Inference resolves and caches model assumptions once and compares sample
 compositions without temporary vectors, including explicitly supplied natural
@@ -168,7 +168,7 @@ mixtures. Direct AD inputs imply the package's isotope assumptions.
 
 ### Detector geometry
 
-`core::Detector::geometry` stores `core::Geometry {incidenceAngle, exitAngle,
+`ibeamcore::Detector::geometry` stores `ibeamcore::Geometry {incidenceAngle, exitAngle,
 scatteringAngle}` in degrees. The default `(0,0,180)` represents normal incidence
 and exact backscattering. `Geometry::validate()` checks angle ranges and physical
 consistency, including non-coplanar and transmission arrangements. Experimental

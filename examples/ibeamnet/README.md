@@ -240,13 +240,13 @@ using requested real/live acquisition times. Each enabled detector expands
 from N channels to full `2*N-1` support. These operations are recorded in the
 `.ibm` metadata and run in C++, outside the ONNX graph. Native export verification
 compares bare network predictions and the corrected pipeline independently.
-Load with `options=ibl.InferenceOptions(apply_pileup=False)` to skip declared
+Load with `options=ibl.ibeamai.InferenceOptions(apply_pileup=False)` to skip declared
 forward pileup steps while retaining the other corrections. Export settings
 do not invalidate the training cache or require retraining.
 
 ```python
 import ibeamlab as ibl
-model = ibl.ForwardModel("examples/ibeamnet/packages/forward.ibm")
+model = ibl.ibeamai.ForwardModel("examples/ibeamnet/packages/forward.ibm")
 spectra = model.predict(experiment)  # physical Experiment with any positive layer count
 counts = spectra["RBS"].counts
 # Direct physical AD: contiguous float32 [layers,elements], in metadata element order.
@@ -282,12 +282,12 @@ The NPZ contains `prediction_<label>` and `reference_<label>` arrays. Original
 reference spectra may be shorter than the padded model grid.
 
 Pass `--provider cuda --device-id 0` to predict with a CUDA-enabled native build.
-For Python integrations, pass `options=ibl.InferenceOptions(execution_provider="cuda")`
+For Python integrations, pass `options=ibl.ibeamai.InferenceOptions(execution_provider="cuda")`
 to `ForwardModel`; the same options work with inverse models. CPU is the default.
 
 ## Verification
 
-`tests/test_forward_surrogate.py` uses temporary dummy datasets to exercise
+`bindings/python/tests/test_forward_surrogate.py` uses temporary dummy datasets to exercise
 multi-detector preparation, parameter ordering, split coverage, training,
 resume, explicit physical-to-AD conversion, interior/trailing zero-layer
 invariance, gradients and dynamic-layer/dynamic-batch ONNX parity.

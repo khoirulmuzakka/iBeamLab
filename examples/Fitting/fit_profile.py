@@ -13,16 +13,16 @@ def main():
     if args.extension_dir:
         sys.path.insert(0, str(args.extension_dir.resolve()))
     import ibeamlab as ibl
-    profile = ibl.ProfileModel((ibl.ProfileLayer(
-        ibl.Layer(1000, {"Si": .5, "O": .5}),
-        (ibl.polynomial(1, -1), ibl.polynomial(0, 1)), sublayers=12),))
-    setup = ibl.ExperimentalSetup([ibl.Measurement("RBS", ibl.Beam("H", 2000))])
-    simulator = ibl.DummySimulator(channels=64)
-    observed = simulator.simulate(ibl.Experiment(profile.discretize(), setup))
-    data = ibl.MeasuredData(setup, [ibl.MeasuredSpectrum("RBS", observed["RBS"].counts)])
-    problem = ibl.FitProblem(data, profile.reference_sample(), [], simulator, profile=profile,
-                profile_parameters=[ibl.ProfileParameter(0, 0, 1, (-1, 0), "silicon_slope")])
-    result = ibl.fit(problem, max_evaluations=100, population_size=8)
+    profile = ibl.ibeamfit.ProfileModel((ibl.ibeamfit.ProfileLayer(
+        ibl.ibeamcore.Layer(1000, {"Si": .5, "O": .5}),
+        (ibl.ibeamfit.polynomial(1, -1), ibl.ibeamfit.polynomial(0, 1)), sublayers=12),))
+    setup = ibl.ibeamcore.ExperimentalSetup([ibl.ibeamcore.Measurement("RBS", ibl.ibeamcore.Beam("H", 2000))])
+    simulator = ibl.ibeamcore.DummySimulator(channels=64)
+    observed = simulator.simulate(ibl.ibeamcore.Experiment(profile.discretize(), setup))
+    data = ibl.ibeamcore.MeasuredData(setup, [ibl.ibeamcore.MeasuredSpectrum("RBS", observed["RBS"].counts)])
+    problem = ibl.ibeamfit.FitProblem(data, profile.reference_sample(), [], simulator, profile=profile,
+                profile_parameters=[ibl.ibeamfit.ProfileParameter(0, 0, 1, (-1, 0), "silicon_slope")])
+    result = ibl.ibeamfit.fit(problem, max_evaluations=100, population_size=8)
     print("Synthetic workflow check; DummySimulator is not a physical simulator.")
     print("Cost:", result.cost, "Parameters:", result.parameters)
 

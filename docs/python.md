@@ -1,16 +1,37 @@
 # Python interface
 
-The `ibeamlab/` package uses the current C++ library in `cpp/`. Its physical
+The `ibeamlab/` package uses the current C++ library in `native/`. Its physical
 objects follow the same sample, measurement and experimental-setup model.
 The wrapper provides simulation, generation, streaming datasets, optional
 experimental fitting, PyTorch training, format 1 model export and forward/inverse inference.
+
+## Package structure
+
+The Python subpackages follow the native module boundaries.
+
+| Subpackage | Responsibility |
+|---|---|
+| `ibeamlab.ibeamcore` | Experiments, samples, isotope data, parameter identifiers, measured data, simulation contracts, and spectrum processing |
+| `ibeamlab.ibeamsim` | Physical simulation backends and SIMNRA reference projects |
+| `ibeamlab.ibeamai` | Dataset generation, model metadata and packages, export, training helpers, and inference |
+| `ibeamlab.ibeamfit` | Fitting, depth profiles, analysis workflows, and fit-result export |
+
+Import workflow classes from their owning subpackage.
+The low-level native bindings are available through `ibeamlab.native`.
+
+```python
+from ibeamlab.ibeamcore import Experiment, Sample
+from ibeamlab.ibeamsim import SimnraSimulator
+from ibeamlab.ibeamai import ForwardModel
+from ibeamlab.ibeamfit import FitObjective
+```
 
 ## Build and dependencies
 
 See [building.md](building.md) for installation and optional ONNX/SIMNRA builds.
 For a source-tree build, add its bin directory (for example, build/cpu/Release/bin)
 to PYTHONPATH. The extension and PyTorch are loaded only when used.
-When using `compile.bat Release`, the extension directory is
+When using `compile.bat --release`, the extension directory is
 `build/cpu/Release/bin`.
 
 ## Measurements and simulation
@@ -18,16 +39,16 @@ When using `compile.bat Release`, the extension directory is
 ```python
 import ibeamlab as ibl
 
-experiment = ibl.Experiment(
-    ibl.Sample([ibl.Layer(100, {"Si": 0.5, "O": 0.5})]),
-    ibl.ExperimentalSetup([
-        ibl.Measurement("RBS", ibl.Beam("H", 2000),
-                        acquisition=ibl.Acquisition(1000, 10, 8)),
-        ibl.Measurement("NRA", ibl.Beam("H", 3000),
-                        acquisition=ibl.Acquisition(2000, 10, 8)),
+experiment = ibl.ibeamcore.Experiment(
+    ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(100, {"Si": 0.5, "O": 0.5})]),
+    ibl.ibeamcore.ExperimentalSetup([
+        ibl.ibeamcore.Measurement("RBS", ibl.ibeamcore.Beam("H", 2000),
+                        acquisition=ibl.ibeamcore.Acquisition(1000, 10, 8)),
+        ibl.ibeamcore.Measurement("NRA", ibl.ibeamcore.Beam("H", 3000),
+                        acquisition=ibl.ibeamcore.Acquisition(2000, 10, 8)),
     ]),
 )
-result = ibl.DummySimulator(channels=5000).simulate(experiment)
+result = ibl.ibeamcore.DummySimulator(channels=5000).simulate(experiment)
 counts = result["RBS"].counts  # contiguous float64 NumPy array
 ```
 
@@ -45,13 +66,13 @@ to release COM sessions promptly. Result failures are available through
 ## Generate and read data
 
 ```python
-plan = ibl.GenerationPlan(experiment, [
-    ibl.vary.layer_thickness(layer=0, bounds=(50, 150)),
-    ibl.vary.beam_energy("RBS", bounds=(1900, 2100)),
+plan = ibl.ibeamai.GenerationPlan(experiment, [
+    ibl.ibeamcore.vary.layer_thickness(layer=0, bounds=(50, 150)),
+    ibl.ibeamcore.vary.beam_energy("RBS", bounds=(1900, 2100)),
 ])
 rows = plan.sample_uniform(100, seed=42)
-summary = plan.generate(rows, ibl.DummySimulator(), "generated-data")
-dataset = ibl.open_dataset("generated-data")
+summary = plan.generate(rows, ibl.ibeamcore.DummySimulator(), "generated-data")
+dataset = ibl.ibeamai.open_dataset("generated-data")
 for batch in dataset.iter_batches(32):
     pass  # bounded-memory iteration; each record has parameters and result
 
@@ -80,11 +101,11 @@ TOML-driven multilayer example with regional and compound sampling.
 CPU and CUDA execution are session options, independent of package metadata:
 
 ```python
-options = ibl.InferenceOptions(execution_provider="cuda", device_id=0,
+options = ibl.ibeamai.InferenceOptions(execution_provider="cuda", device_id=0,
     intra_op_threads=1, inter_op_threads=1, enable_graph_optimizations=True)
-model = ibl.load_model("forward.ibm", options=options)  # Also accepts inverse packages.
+model = ibl.ibeamai.load_model("forward.ibm", options=options)  # Also accepts inverse packages.
 print(model.options)
-print(ibl.available_execution_providers())
+print(ibl.ibeamai.available_execution_providers())
 ```
 
 Packages may include an equivalent CPU-only graph alongside the default graph.
@@ -114,29 +135,29 @@ physical sample parameters or elemental AD; inverse output preparation is an
 `EdpSchema` with ordered elements and a fixed maximum layer count.
 
 ```python
-schema = ibl.SpectraSchema([
-    ibl.SpectrumSpec("RBS", 2998, state=ibl.SpectrumState.BARE),
-    ibl.SpectrumSpec("NRA", 3000, state=ibl.SpectrumState.BARE),
+schema = ibl.ibeamai.SpectraSchema([
+    ibl.ibeamai.SpectrumSpec("RBS", 2998, state=ibl.ibeamai.SpectrumState.BARE),
+    ibl.ibeamai.SpectrumSpec("NRA", 3000, state=ibl.ibeamai.SpectrumState.BARE),
 ])
-forward = ibl.ForwardModelMetadata(
+forward = ibl.ibeamai.ForwardModelMetadata(
     reference_setup=experiment.setup,
-    input_preparation=ibl.LayerInputSchema(["Si", "O"]),
+    input_preparation=ibl.ibeamai.LayerInputSchema(["Si", "O"]),
     output_spectra=schema,
-    input_transform=ibl.TransformPipeline([ibl.MultiplyScale([1e-4])]),
+    input_transform=ibl.ibeamai.TransformPipeline([ibl.ibeamai.MultiplyScale([1e-4])]),
     output_transform=[
-        ibl.SpectrumTransform("RBS", ibl.TransformPipeline(
-            [ibl.MultiplyScale([.01])], direction=ibl.TransformDirection.INVERSE)),
-        ibl.SpectrumTransform("NRA", ibl.TransformPipeline(
-            [ibl.StandardScale([0], [25])], direction=ibl.TransformDirection.INVERSE)),
+        ibl.ibeamai.SpectrumTransform("RBS", ibl.ibeamai.TransformPipeline(
+            [ibl.ibeamai.MultiplyScale([.01])], direction=ibl.ibeamai.TransformDirection.INVERSE)),
+        ibl.ibeamai.SpectrumTransform("NRA", ibl.ibeamai.TransformPipeline(
+            [ibl.ibeamai.StandardScale([0], [25])], direction=ibl.ibeamai.TransformDirection.INVERSE)),
     ],
     output_preparation=[
-        ibl.SpectrumProcessing("RBS", [ibl.Rebin(), ibl.ExposureScale(), ibl.Pileup(4e-7)]),
-        ibl.SpectrumProcessing("NRA", [ibl.Rebin(), ibl.ExposureScale()]),
+        ibl.ibeamai.SpectrumProcessing("RBS", [ibl.ibeamai.Rebin(), ibl.ibeamai.ExposureScale(), ibl.ibeamai.Pileup(4e-7)]),
+        ibl.ibeamai.SpectrumProcessing("NRA", [ibl.ibeamai.Rebin(), ibl.ibeamai.ExposureScale()]),
     ],
 )
-metadata = ibl.ModelMetadata(forward, provenance="training-run-42")
+metadata = ibl.ibeamai.ModelMetadata(forward, provenance="training-run-42")
 metadata.validate()
-# package = ibl.Package.from_onnx("model.onnx", metadata)
+# package = ibl.ibeamai.Package.from_onnx("model.onnx", metadata)
 # package.write("forward.ibm")
 ```
 
@@ -153,7 +174,7 @@ Each output spectrum has its own numerical transform and physical corrections.
 
 Inverse models use per-detector `input_transform` pipelines after physical
 `input_preparation`. Their `output_transform` restores physical EDP units before
-`output_preparation=ibl.EdpSchema(elements, layers, uncertainty)` decodes arrays.
+`output_preparation=ibl.ibeamai.EdpSchema(elements, layers, uncertainty)` decodes arrays.
 With uncertainty, only affine numerical transforms are supported: std is scaled
 by absolute scale and probabilities are unchanged.
 
@@ -231,16 +252,16 @@ processing. Model instances must not be called concurrently; use one per worker.
 
 ## Optional training and export
 
-`ibeamlab.training.fit` trains a user-supplied CPU PyTorch model with optional
+`ibeamlab.ibeamai.training.fit` trains a user-supplied CPU PyTorch model with optional
 validation data, optimizer and loss. Inputs and targets must already be in
 training units. It returns epoch losses and restores the model's original
 training/evaluation mode. Architecture selection remains with the caller.
 
 ```python
-from ibeamlab.training import fit
+from ibeamlab.ibeamai.training import fit
 # history = fit(torch_model, scaled_inputs, scaled_targets,
 #               validation_data=(validation_inputs, validation_targets))
-# ibl.export_package(torch_model, example_tensor, metadata, "model.ibm")
+# ibl.ibeamai.export_package(torch_model, example_tensor, metadata, "model.ibm")
 ```
 
 `example_tensor` is preprocessed float32 CPU data shaped `[batch, input_width]`.
@@ -260,19 +281,19 @@ avoid repeated Python buffer allocation.
 
 `from ibeamlab import native` exposes the current C++ bindings, including raw
 metadata, readers/writers and model execution. It does not use the archived
-extension from `old/`. See [test_wrapper.py](../tests/test_wrapper.py) for executable examples and
+extension from `old/`. See [test_wrapper.py](../bindings/python/tests/test_wrapper.py) for executable examples and
 [testing.md](testing.md) for test commands.
 
 ### Isotope compositions
 
 ```python
-natural_si = ibl.Species("Si", 1.0)  # Empty list uses iBeamLab's natural mixture.
-enriched_si = ibl.Species("Si", 1.0, (ibl.Isotope(28, 0.9), ibl.Isotope(29, 0.1)))
-natural_fractions = ibl.natural_isotopes("Si")
-atomic_masses = ibl.isotope_data("Si")
+natural_si = ibl.ibeamcore.Species("Si", 1.0)  # Empty list uses iBeamLab's natural mixture.
+enriched_si = ibl.ibeamcore.Species("Si", 1.0, (ibl.ibeamcore.Isotope(28, 0.9), ibl.ibeamcore.Isotope(29, 0.1)))
+natural_fractions = ibl.ibeamcore.natural_isotopes("Si")
+atomic_masses = ibl.ibeamcore.isotope_data("Si")
 
-schema = ibl.LayerInputSchema(["Si", "O"], isotope_compositions=[
-    ibl.ElementComposition("Si", enriched_si.isotopes),
+schema = ibl.ibeamai.LayerInputSchema(["Si", "O"], isotope_compositions=[
+    ibl.ibeamai.ElementComposition("Si", enriched_si.isotopes),
 ])
 ```
 
@@ -289,9 +310,9 @@ All values are degrees, with the conventions described in the
 [SIMNRA User's Guide](https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf).
 
 ```python
-detector = ibl.Detector(resolution=15, geometry=ibl.Geometry(
+detector = ibl.ibeamcore.Detector(resolution=15, geometry=ibl.ibeamcore.Geometry(
     incidence_angle=0, exit_angle=15, scattering_angle=165))
-method = ibl.SimnraMethod("RBS", "reference.xnra", "H")
+method = ibl.ibeamsim.SimnraMethod("RBS", "reference.xnra", "H")
 reference_geometry = method.reference_geometry()  # Reads the actual XNRA values.
 ```
 
@@ -313,7 +334,7 @@ exposure and pileup operations do not allow changes to fixed model angles.
 ## Python-defined simulation backends
 
 ```python
-class MySimulator(ibl.Simulator):
+class MySimulator(ibl.ibeamcore.Simulator):
     def simulate(self, experiment):
         # Call your Python simulator using experiment.sample and experiment.setup.
         return {m.label: calculate_spectrum(experiment, m)

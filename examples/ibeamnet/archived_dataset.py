@@ -9,7 +9,7 @@ import struct
 from types import SimpleNamespace
 import numpy as np
 import ibeamlab as ibl
-from ibeamlab.datasets import DatasetMetadata, DatasetRecord
+from ibeamlab.ibeamai.datasets import DatasetMetadata, DatasetRecord
 
 
 class _Spectra(dict):
@@ -31,9 +31,9 @@ class ArchivedDataset:
         generation = raw["generation"]
         layers = []
         for layer in generation["sample"]["layers"]:
-            species = [ibl.Species(s["element"], s["concentration"],
-                       tuple(ibl.Isotope(**i) for i in s.get("isotopes", []))) for s in layer["species"]]
-            layers.append(ibl.Layer(layer["thickness"], species,
+            species = [ibl.ibeamcore.Species(s["element"], s["concentration"],
+                       tuple(ibl.ibeamcore.Isotope(**i) for i in s.get("isotopes", []))) for s in layer["species"]]
+            layers.append(ibl.ibeamcore.Layer(layer["thickness"], species,
                 roughness=layer.get("roughness", 0), porosity_fraction=layer.get("porosity_fraction", 0),
                 pore_diameter=layer.get("pore_diameter", 0)))
         methods = {m["label"]: m for m in generation["methods"]}
@@ -43,24 +43,24 @@ class ArchivedDataset:
             reference = Path(methods[label]["reference_file"])
             if not reference.is_absolute():
                 reference = self.path/reference
-            geometry = ibl.SimnraMethod(label, reference, detector["particle"]).reference_geometry()
-            measurements.append(ibl.Measurement(label,
-                ibl.Beam(detector["particle"], detector["beam_energy"], detector["beam_spread"]),
-                ibl.Detector(detector["calibration_linear"], detector["calibration_offset"],
+            geometry = ibl.ibeamsim.SimnraMethod(label, reference, detector["particle"]).reference_geometry()
+            measurements.append(ibl.ibeamcore.Measurement(label,
+                ibl.ibeamcore.Beam(detector["particle"], detector["beam_energy"], detector["beam_spread"]),
+                ibl.ibeamcore.Detector(detector["calibration_linear"], detector["calibration_offset"],
                     detector["calibration_quadratic"], detector["resolution"], detector.get("info", ""), geometry),
-                ibl.Acquisition(detector["particles_sr"], detector["real_time"], detector["live_time"])))
+                ibl.ibeamcore.Acquisition(detector["particles_sr"], detector["real_time"], detector["live_time"])))
         parameters = []
         for parameter in generation["parameters"]:
             if not parameter.get("open", True):
                 continue
             target = parameter["target"]
             if target["type"] == "layer_thickness":
-                value = ibl.LayerThickness(target["layer"])
+                value = ibl.ibeamcore.LayerThickness(target["layer"])
             elif target["type"] == "species_concentration":
-                value = ibl.SpeciesConcentration(target["layer"], target["element"])
+                value = ibl.ibeamcore.SpeciesConcentration(target["layer"], target["element"])
             else:
                 raise ValueError(f"Unsupported archived parameter target: {target}")
-            parameters.append(ibl.ParameterSpec(parameter["name"], value, parameter.get("unit", "")))
+            parameters.append(ibl.ibeamcore.ParameterSpec(parameter["name"], value, parameter.get("unit", "")))
         if [p.name for p in parameters] != raw["parameter_names"]:
             raise ValueError("Archived parameter order differs from generation metadata")
         self.labels = tuple(raw["spectrum_labels"])
@@ -70,7 +70,7 @@ class ArchivedDataset:
         self.shards = [self.path/name for name in raw["shards"]]
         if not self.shards or any(p.parent.resolve() != self.path.resolve() or not p.is_file() for p in self.shards):
             raise ValueError("Missing or invalid archived shard")
-        self.metadata = DatasetMetadata(ibl.Experiment(ibl.Sample(layers), ibl.ExperimentalSetup(measurements)),
+        self.metadata = DatasetMetadata(ibl.ibeamcore.Experiment(ibl.ibeamcore.Sample(layers), ibl.ibeamcore.ExperimentalSetup(measurements)),
             tuple(parameters), f"archived-dataset; source={self.path.resolve()}",
             raw["requested"], raw["accepted"], raw["failed"], raw["invalid"])
 

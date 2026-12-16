@@ -142,14 +142,14 @@ def load_surrogate(package_path, cases, options):
     path = Path(package_path)
     if not path.is_file():
         raise FileNotFoundError(f"Export the trained surrogate first or set MODEL_PATH: {path}")
-    package = ibl.Package.open(path)
+    package = ibl.ibeamai.Package.open(path)
     metadata = package.metadata
     forward = metadata.model
-    if not isinstance(forward, ibl.ForwardModelMetadata) or not isinstance(forward.input_preparation, ibl.LayerInputSchema):
+    if not isinstance(forward, ibl.ibeamai.ForwardModelMetadata) or not isinstance(forward.input_preparation, ibl.ibeamai.LayerInputSchema):
         raise ValueError("comparison requires a variable-layer forward surrogate")
     if [s.measurement for s in forward.output_spectra.spectra] != ["RBS"]:
         raise ValueError("this notebook evaluates a single RBS output")
-    if forward.output_spectra.spectra[0].state != ibl.SpectrumState.BARE:
+    if forward.output_spectra.spectra[0].state != ibl.ibeamai.SpectrumState.BARE:
         raise ValueError("surrogate reference output must be pileup-free")
     pipeline = next((p for p in forward.output_preparation if p.measurement == "RBS"), None)
     if pipeline is None or [type(s).__name__ for s in pipeline.steps] != ["Rebin", "ExposureScale", "Pileup"]:
@@ -159,11 +159,11 @@ def load_surrogate(package_path, cases, options):
     # grid silently crops primary counts before pileup, especially at small gain.
     bare_channels = max(item["maximum_channels"] for item in cases.values())
     original = pipeline.steps
-    pipeline.steps = [ibl.Rebin(bare_channels, require_full_coverage=False), *original[1:]]
+    pipeline.steps = [ibl.ibeamai.Rebin(bare_channels, require_full_coverage=False), *original[1:]]
     forward.output_preparation = [pipeline]
     metadata.model = forward
     package.metadata = metadata
-    model = ibl.ForwardModel(package, options=options)
+    model = ibl.ibeamai.ForwardModel(package, options=options)
     return model, dict(package=str(path.resolve()), package_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         bare_channels=bare_channels, processed_channels=2 * bare_channels - 1,
         rebin_coverage="zero_outside_reference", comparison_support="recorded SIMNRA channels only",

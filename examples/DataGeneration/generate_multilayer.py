@@ -75,7 +75,7 @@ def main():
         for label, summary in status["datasets"].items():
             print(f"{label}: {summary['accepted']} accepted, {summary['failed']} failed, {summary['discarded']} discarded")
         return 0 if status["complete"] else 1
-    except (OSError, ValueError, KeyError, TypeError, ibl.IBeamLabError) as error:
+    except (OSError, ValueError, KeyError, TypeError, ibl.ibeamcore.IBeamLabError) as error:
         parser.exit(1, f"Generation error: {error}\n")
     except KeyboardInterrupt:
         print("Generation interrupted; incomplete output is preserved.", file=sys.stderr)

@@ -7,10 +7,10 @@ homogeneous `Sample` layers ordered from surface to depth.
 ```python
 import ibeamlab as ibl
 
-profile = ibl.ProfileModel((
-    ibl.ProfileLayer(
-        ibl.Layer(1000, {"Si": 0.5, "O": 0.5}),
-        (ibl.polynomial(1, -1), ibl.polynomial(0, 1)),
+profile = ibl.ibeamfit.ProfileModel((
+    ibl.ibeamfit.ProfileLayer(
+        ibl.ibeamcore.Layer(1000, {"Si": 0.5, "O": 0.5}),
+        (ibl.ibeamfit.polynomial(1, -1), ibl.ibeamfit.polynomial(0, 1)),
         sublayers=20,
     ),
 ))
@@ -39,16 +39,16 @@ to the full layer thickness. Both evaluate composition at sublayer centers.
 ## Fit coefficients
 
 ```python
-problem = ibl.FitProblem(
+problem = ibl.ibeamfit.FitProblem(
     data=measured_data,
     initial_sample=profile.reference_sample(),
-    parameters=[ibl.vary.layer_thickness(layer=0, bounds=(500, 1500))],
+    parameters=[ibl.ibeamcore.vary.layer_thickness(layer=0, bounds=(500, 1500))],
     predictor=simulator_or_surrogate,
     profile=profile,
-    profile_parameters=[ibl.ProfileParameter(
+    profile_parameters=[ibl.ibeamfit.ProfileParameter(
         layer=0, species=0, coefficient=1, bounds=(-1, 0), name="silicon_slope")],
 )
-result = ibl.fit(problem, max_evaluations=1000)
+result = ibl.ibeamfit.fit(problem, max_evaluations=1000)
 ```
 
 With a profile, ordinary sample targets address **macro layers**. Coefficient
@@ -68,8 +68,8 @@ Public headers are `profile/functions.h`, `profile/model.h`, and
 `profile/discretization.h` under `ibeamlab/`.
 
 ```cpp
-ibeamlab::profile::Discretizer grid(model);
-ibeamlab::core::Sample output;
+ibeamfit::profile::Discretizer grid(model);
+ibeamcore::Sample output;
 grid.apply(model, output);
 // Change coefficients or layer thickness, then reuse the same output.
 grid.apply(model, output);

@@ -22,8 +22,8 @@ def main():
     from ibeamlab._engine import engine
     if args.output.exists():
         raise FileExistsError(args.output)
-    dataset = ibl.open_dataset(args.dataset)
-    model = ibl.ForwardModel(args.package, options=ibl.InferenceOptions(
+    dataset = ibl.ibeamai.open_dataset(args.dataset)
+    model = ibl.ibeamai.ForwardModel(args.package, options=ibl.ibeamai.InferenceOptions(
         execution_provider=args.provider, device_id=args.device_id))
     for record in dataset:
         if record.sample_index != args.sample_index:

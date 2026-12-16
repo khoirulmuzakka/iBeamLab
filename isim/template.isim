@@ -1,0 +1,131 @@
+# iBeamSim project template in TOML.
+format = "ibeamsim.project"
+format_version = 1
+
+[setup.beam]
+particle = "1H"
+energy_kev = 2000.0
+energy_spread_fwhm_kev = 0.0
+
+[setup.geometry]
+# Incidence is measured from the inward sample normal. Exit is measured
+# from the outward normal. Scattering is the angle between the two paths.
+incidence_angle_deg = 0.0
+exit_angle_deg = 15.0
+scattering_angle_deg = 165.0
+
+[setup.detector]
+solid_angle_sr = 0.002
+resolution_fwhm_kev = 15.0
+
+[setup.detector.calibration]
+# E(c) = offset + linear*c + quadratic*c^2 for zero-based channel c.
+offset_kev = 0.0
+linear_kev_per_channel = 1.0
+quadratic_kev_per_channel2 = 0.0
+convention = "channel_centers"
+
+[setup.acquisition]
+# The particle count times the detector solid angle gives particles_sr.
+# A project may specify particles_sr instead of incident_particles.
+incident_particles = 1.0e12
+real_time_s = 60.0
+live_time_s = 60.0
+
+[calculation]
+detected_product = "scattered_projectile" # Use "target_recoil" for ERDA.
+# Keep elastic counts when adding reaction tables. Use false for reaction-only spectra.
+include_elastic = true
+
+[calculation.cross_section]
+default_elastic = "rutherford"
+# Relative to this project file. Look up filenames in this folder and its
+# subfolders. Each selected filename must have exactly one match.
+folder = "../physics_data/cross_sections"
+
+# Example schedule for 1H on 16O at 150 degrees. Match beam and geometry
+# before enabling. At a shared endpoint the next interval takes precedence.
+# For isotopes without a selection, elastic scattering uses Rutherford.
+# When default_rbs is listed explicitly, it applies only in its intervals.
+# A named channel uses the first listed file's Q-value for its kinematics.
+# [[calculation.cross_section.elements.O.isotopes."16O".channels."16O(p,p0)16O"]]
+# file = "default_rbs"
+# energy_min_kev = 0.0
+# energy_max_kev = 100.0
+#
+# [[calculation.cross_section.elements.O.isotopes."16O".channels."16O(p,p0)16O"]]
+# file = "SC_16O_1H_1H_16O_150.0.r33"
+# energy_min_kev = 100.0
+# energy_max_kev = 4080.0
+
+# Optional natural-target override. Supply a table for natural oxygen.
+# Apply it to the whole natural element using the table's normalization.
+# Choose either natural-target or isotope-specific data for each element
+# and reaction channel. Use isotope-specific data for enriched targets.
+# [calculation.cross_section.natural_targets."Onat".elastic]
+# model = "r33"
+# file = "natural-oxygen-table.r33"
+
+# Optional nonelastic ejectile spectrum for 2H on 14N at 150°.
+# The reader obtains the products and Q-value from the R33 header.
+# [[calculation.cross_section.elements.N.isotopes."14N".channels."14N(d,a0)12C"]]
+# model = "r33"
+# file = "SC_14N_2H_4He0_12C_150.0.r33"
+
+[calculation.stopping]
+# Zero energy loss is suitable for the ideal thin-layer example below.
+# For an elemental_table provider, supply a project-relative file with rows:
+# [ion] element energy_keV electronic [nuclear]. Stopping is in keV per
+# 10^15 atoms/cm^2. Omit the ion for tables belonging to the beam projectile.
+model = "none"
+include_nuclear = false
+# file = "stopping/proton-tables.txt"
+
+[calculation.transport]
+cutoff_kev = 1.0
+# Maximum nominal energy loss per step.
+incident_step_kev = 2.0
+outgoing_step_kev = 2.0
+# Use "direct" for direct integration.
+method = "range_integral"
+
+[calculation.straggling]
+# Use "bohr", "chu", or "chu_yang" with a stopping provider.
+model = "none"
+# For "chu":
+# chu_table = "../physics_data/stopping/CHU_CORR.DAT"
+# For "chu_yang":
+# yang_coefficients = "../physics_data/stopping/YANG_COEFF.DAT"
+# fermi_coefficients = "../physics_data/stopping/SCOEF.95A"
+
+[calculation.detector_response]
+# Use "analytic" to evaluate the Gaussian integral directly.
+gaussian_evaluation = "lookup"
+
+[calculation.pileup]
+# With "pair_sum", set resolving_time_s. The full result has 2N - 1 bins.
+model = "none"
+# resolving_time_s = 1.0e-6
+
+[[sample.layers]]
+# Layer order runs from the surface toward the substrate.
+# Areal thickness is expressed in 10^15 atoms/cm^2.
+areal_thickness = 1.0
+composition = { Cu = 1.0 }
+# Optional isotope fractions within an element. Omission uses natural abundances.
+# isotopes = { Cu = { "63" = 0.6915, "65" = 0.3085 } }
+
+# Optional detector foil stack in outgoing path order. Enable a stopping
+# provider covering the outgoing ion and foil material before adding foil layers.
+# [sample.foil]
+# incidence_angle_deg = 0.0
+#
+# [[sample.foil.layers]]
+# areal_thickness = 100.0
+# composition = { C = 1.0 }
+
+[spectra]
+# Counts follow channel order, starting at zero. Empty arrays are placeholders.
+Experimental = { counts = [] }
+Simulated = { counts = [] }
+# Cu-Contribution = { counts = [] }

@@ -170,10 +170,10 @@ def main():
     measurement = next(m for m in base.setup.measurements if m.label=='RBS')
     measurement = replace(measurement,detector=replace(measurement.detector,
         calibration_offset=acquisition['calibration_offset'],calibration_linear=acquisition['calibration_linear']))
-    method = ibl.SimnraMethod('RBS',reference,measurement.beam.particle)
+    method = ibl.ibeamsim.SimnraMethod('RBS',reference,measurement.beam.particle)
     start = time.perf_counter()
     try:
-        with ibl.SimnraSimulator([method],workers=args.workers,
+        with ibl.ibeamsim.SimnraSimulator([method],workers=args.workers,
             multithreaded_apartment=base.multithreaded_apartment,fast_calculation=base.fast_calculation) as simulator:
             for regime in REGIMES:
                 for k in COUNTS:
@@ -184,11 +184,11 @@ def main():
                     for first in range(0,n,args.workers):
                         experiments = []
                         for i in range(first,min(first+args.workers,n)):
-                            sample = ibl.Sample([ibl.Layer(float(t),dict(zip(shared['elements'].tolist(),c)))
+                            sample = ibl.ibeamcore.Sample([ibl.ibeamcore.Layer(float(t),dict(zip(shared['elements'].tolist(),c)))
                                 for t,c in zip(shared['thicknesses'][i],arrays['concentrations'][i])])
-                            m = replace(measurement,acquisition=ibl.Acquisition(acquisition['particles_sr'],
+                            m = replace(measurement,acquisition=ibl.ibeamcore.Acquisition(acquisition['particles_sr'],
                                 acquisition['real_time'],float(shared['live_time'][i])))
-                            experiments.append(ibl.Experiment(sample,ibl.ExperimentalSetup([m])))
+                            experiments.append(ibl.ibeamcore.Experiment(sample,ibl.ibeamcore.ExperimentalSetup([m])))
                         results = simulator.simulate_batch(experiments)
                         assert len(results)==len(experiments)
                         for result in results:
