@@ -32,6 +32,22 @@ struct CrossSectionStepInterval {
 using DiagnosticSeverity = ibeamcore::simulation::DiagnosticSeverity;
 using CrossSectionDiagnostic = ibeamcore::simulation::Diagnostic;
 
+class LabCrossSectionTable;
+
+/** @brief Caller-owned bracket hints for one ordered reaction stream. */
+class CrossSectionCursor {
+    friend class LabCrossSectionTable;
+    const LabCrossSectionTable *table_ = nullptr;
+    std::size_t lower_ = 0, upper_ = 0, point_ = 0;
+
+    void select(const LabCrossSectionTable *table) {
+        if (table_ != table) {
+            table_ = table;
+            lower_ = upper_ = point_ = 0;
+        }
+    }
+};
+
 /** @brief Laboratory-frame differential cross section in millibarns per steradian.
  * Each value is for the supplied kinematic branch. Implementations must support
  * concurrent, read-only evaluation when shared by simulation workers.
@@ -45,9 +61,25 @@ public:
     virtual double mean_mb_per_sr(const CrossSectionQuery &query, double, double) const {
         return mb_per_sr(query);
     }
+    /** @brief Evaluate an ordered stream using hints owned by the caller.
+     * Equal limits request a point value. Hints never affect the result.
+     */
+    virtual double ordered_mb_per_sr(const CrossSectionQuery &query, double lowerKeV,
+                                     double upperKeV, CrossSectionCursor &) const {
+        return lowerKeV == upperKeV ? mb_per_sr(query) : mean_mb_per_sr(query, lowerKeV, upperKeV);
+    }
     /** @brief Append incoming energies where provider coverage starts or ends. */
     virtual void append_energy_boundaries(const ReactionChannel &, DetectedProduct, double,
                                           std::vector<double> &) const {}
+    /** @brief Breakpoints for integration over the incident energy distribution. */
+    virtual void append_weighting_knots(const ReactionChannel &channel, DetectedProduct detected,
+                                        double cosine, std::vector<double> &knots) const {
+        append_energy_boundaries(channel, detected, cosine, knots);
+    }
+    /** @brief Selected table for an absolute cross section or Rutherford ratio. */
+    virtual const LabCrossSectionTable *linear_ordinate_table(const CrossSectionQuery &) const { return nullptr; }
+    /** @brief Point evaluation for numerical integration over an energy distribution. */
+    virtual double weighting_value(const CrossSectionQuery &query) const { return mb_per_sr(query); }
     /** @brief Append precomputed finer-sampling intervals for this channel. */
     virtual void append_step_intervals(const ReactionChannel &, DetectedProduct, double,
                                        std::vector<CrossSectionStepInterval> &) const {}
@@ -66,7 +98,12 @@ public:
 class IBEAMLAB_API RutherfordCrossSection final : public DifferentialCrossSection {
 public:
     double mb_per_sr(const CrossSectionQuery &) const override;
+    double weighting_value(const CrossSectionQuery &) const override;
     double mean_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV) const override;
+    double ordered_mb_per_sr(const CrossSectionQuery &query, double lowerKeV, double upperKeV,
+                             CrossSectionCursor &) const override {
+        return lowerKeV == upperKeV ? mb_per_sr(query) : mean_mb_per_sr(query, lowerKeV, upperKeV);
+    }
     std::string provenance() const override;
 };
 
@@ -92,6 +129,15 @@ public:
                          CrossSectionUnits units = CrossSectionUnits::mb_per_sr);
     double mb_per_sr(const CrossSectionQuery &) const override;
     double mean_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV) const override;
+    double ordered_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV,
+                             CrossSectionCursor &) const override;
+    double ordered_tabulated_value(double energyKeV, CrossSectionCursor &) const;
+    void append_weighting_knots(const ReactionChannel &, DetectedProduct, double,
+                                std::vector<double> &) const override;
+    const LabCrossSectionTable *linear_ordinate_table(const CrossSectionQuery &) const override;
+    void append_knots(double lowerKeV, double upperKeV, std::vector<double> &) const;
+    bool covers(const CrossSectionQuery &) const;
+    CrossSectionUnits units() const noexcept { return units_; }
     double tabulated_value(double energyKeV) const;
     std::string provenance() const override;
     void append_step_intervals(const ReactionChannel &, DetectedProduct, double,
@@ -103,7 +149,10 @@ private:
     std::vector<CrossSectionPoint> points_;
     std::vector<CrossSectionStepInterval> stepIntervals_;
     std::vector<double> cumulativeArea_;
-    double area_to(double) const;
+    std::size_t knot_at_or_above(double energy, std::size_t *hint) const;
+    double area_to(double, std::size_t *hint) const;
+    double tabulated_value(double, std::size_t *hint) const;
+    double evaluate(const CrossSectionQuery &, double, double, CrossSectionCursor *) const;
     double segment_area(double low, double high, double value, double slope) const;
     std::string source_;
     CrossSectionUnits units_;

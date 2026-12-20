@@ -184,6 +184,10 @@ double RutherfordCrossSection::mb_per_sr(const CrossSectionQuery &q) const {
     return rutherford_point(q,false);
 }
 
+double RutherfordCrossSection::weighting_value(const CrossSectionQuery &q) const {
+    return rutherford_point(q, true);
+}
+
 double RutherfordCrossSection::mean_mb_per_sr(const CrossSectionQuery &q, double lo, double hi) const {
     if (!(lo > 0 && hi > lo))
         return mb_per_sr(q);
@@ -240,10 +244,30 @@ double LabCrossSectionTable::segment_area(double lo, double hi, double value, do
            slope * (std::log1p(width / lo) - width / hi);
 }
 
-double LabCrossSectionTable::area_to(double energy) const {
-    const auto hi = std::lower_bound(points_.begin(), points_.end(), energy,
-                                    [](const auto &p, double e) { return p.energyKeV < e; });
-    const auto index = static_cast<std::size_t>(hi - points_.begin());
+std::size_t LabCrossSectionTable::knot_at_or_above(double energy, std::size_t *hint) const {
+    if (hint) {
+        auto index = std::min(*hint, points_.size() - 1);
+        // Nearby descending queries usually stay in the bracket or move by
+        // a few knots. Bound this walk for gaps and non-monotonic queries.
+        for (int step = 0; step < 4; ++step) {
+            if (energy > points_[index].energyKeV)
+                break;
+            if (index == 0 || energy > points_[index - 1].energyKeV)
+                return *hint = index;
+            --index;
+        }
+    }
+    const auto high = std::lower_bound(points_.begin(), points_.end(), energy,
+                                       [](const auto &point, double value) { return point.energyKeV < value; });
+    const auto index = static_cast<std::size_t>(high - points_.begin());
+    if (hint)
+        *hint = index;
+    return index;
+}
+
+double LabCrossSectionTable::area_to(double energy, std::size_t *hint) const {
+    const auto index = knot_at_or_above(energy, hint);
+    const auto hi = points_.begin() + index;
     if (hi == points_.begin() || hi->energyKeV == energy)
         return cumulativeArea_[index];
     const auto &lo = *(hi - 1);
@@ -256,6 +280,17 @@ double LabCrossSectionTable::mb_per_sr(const CrossSectionQuery &q) const {
 }
 
 double LabCrossSectionTable::mean_mb_per_sr(const CrossSectionQuery &q, double lo, double hi) const {
+    return evaluate(q, lo, hi, nullptr);
+}
+
+double LabCrossSectionTable::ordered_mb_per_sr(const CrossSectionQuery &q, double lo, double hi,
+                                               CrossSectionCursor &cursor) const {
+    cursor.select(this);
+    return evaluate(q, lo, hi, &cursor);
+}
+
+double LabCrossSectionTable::evaluate(const CrossSectionQuery &q, double lo, double hi,
+                                     CrossSectionCursor *cursor) const {
     if (q.channel.projectile != channel_.projectile || q.channel.target != channel_.target ||
         q.channel.first != channel_.first || q.channel.second != channel_.second ||
         q.channel.qKeV != channel_.qKeV || q.detected != detected_ ||
@@ -274,24 +309,32 @@ double LabCrossSectionTable::mean_mb_per_sr(const CrossSectionQuery &q, double l
     auto normalization = q;
     normalization.screening = RutherfordScreening::none;
     if (hi - lo > (units_ == CrossSectionUnits::mb_per_sr ? 1e-5 : 0.25)) {
-        const double area = area_to(std::min(hi, points_.back().energyKeV)) -
-                            area_to(std::max(lo, points_.front().energyKeV));
+        const double area = area_to(std::min(hi, points_.back().energyKeV), cursor ? &cursor->upper_ : nullptr) -
+                            area_to(std::max(lo, points_.front().energyKeV), cursor ? &cursor->lower_ : nullptr);
         const double average = std::max(0., area / (hi - lo));
         return units_ == CrossSectionUnits::rutherford_ratio
             ? average * q.energyKeV * q.energyKeV * RutherfordCrossSection{}.mb_per_sr(normalization)
             : average*solidAngleFactor;
     }
-    double value=tabulated_value(q.energyKeV);
+    double value=tabulated_value(q.energyKeV, cursor ? &cursor->point_ : nullptr);
     if (units_ == CrossSectionUnits::rutherford_ratio)
         value *= RutherfordCrossSection{}.mb_per_sr(normalization);
     return value*solidAngleFactor;
 }
 
 double LabCrossSectionTable::tabulated_value(double energyKeV) const {
+    return tabulated_value(energyKeV, nullptr);
+}
+
+double LabCrossSectionTable::ordered_tabulated_value(double energyKeV, CrossSectionCursor &cursor) const {
+    cursor.select(this);
+    return tabulated_value(energyKeV, &cursor.point_);
+}
+
+double LabCrossSectionTable::tabulated_value(double energyKeV, std::size_t *hint) const {
     if (!std::isfinite(energyKeV) || energyKeV<points_.front().energyKeV || energyKeV>points_.back().energyKeV)
         throw std::out_of_range("energy is outside the tabulated range");
-    const auto high = std::lower_bound(points_.begin(), points_.end(), energyKeV,
-                                      [](const auto &p, double e) { return p.energyKeV < e; });
+    const auto high = points_.begin() + knot_at_or_above(energyKeV, hint);
     double value = high->mbPerSr;
     if (high != points_.begin() && high->energyKeV != energyKeV) {
         const auto &low = *(high - 1);
@@ -299,6 +342,29 @@ double LabCrossSectionTable::tabulated_value(double energyKeV) const {
                           (energyKeV - low.energyKeV) / (high->energyKeV - low.energyKeV));
     }
     return value;
+}
+
+bool LabCrossSectionTable::covers(const CrossSectionQuery &q) const {
+    return q.channel == channel_ && q.detected == detected_ &&
+        (units_ == CrossSectionUnits::total_isotropic_cm || std::abs(q.labCosine - cosine_) <= 1e-10) &&
+        q.energyKeV >= points_.front().energyKeV && q.energyKeV <= points_.back().energyKeV;
+}
+
+const LabCrossSectionTable *LabCrossSectionTable::linear_ordinate_table(const CrossSectionQuery &q) const {
+    return units_ != CrossSectionUnits::total_isotropic_cm && q.branchCount == 1 && covers(q) ? this : nullptr;
+}
+
+void LabCrossSectionTable::append_knots(double lower, double upper, std::vector<double> &knots) const {
+    for (const auto &point : points_)
+        if (point.energyKeV >= lower && point.energyKeV <= upper)
+            knots.push_back(point.energyKeV);
+}
+
+void LabCrossSectionTable::append_weighting_knots(const ReactionChannel &channel, DetectedProduct detected,
+                                                double cosine, std::vector<double> &knots) const {
+    if (channel == channel_ && detected == detected_ &&
+        (units_ == CrossSectionUnits::total_isotropic_cm || std::abs(cosine - cosine_) <= 1e-10))
+        append_knots(points_.front().energyKeV, points_.back().energyKeV, knots);
 }
 
 void LabCrossSectionTable::append_step_intervals(const ReactionChannel &channel,

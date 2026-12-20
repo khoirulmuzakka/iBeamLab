@@ -360,7 +360,8 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     settings.straggling.nuclearModel = choice(straggling, "nuclear_model", NuclearStragglingModel::none,
         {{"none", NuclearStragglingModel::none}, {"bohr", NuclearStragglingModel::bohr}});
     settings.straggling.distribution = choice(straggling, "distribution", StragglingDistribution::gaussian,
-        {{"gaussian", StragglingDistribution::gaussian}});
+        {{"gaussian", StragglingDistribution::gaussian},
+         {"asymmetric_gaussian", StragglingDistribution::asymmetric_gaussian}});
     const auto &scattering = section({"calculation", "scattering"});
     settings.scattering.smallAngleModel = choice(scattering, "multiple_scattering_small_angle_model",
         SmallAngleScatteringModel::none, {{"None", SmallAngleScatteringModel::none},
@@ -376,6 +377,9 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
         {{"none", RutherfordScreening::none}, {"lecuyer", RutherfordScreening::lecuyer},
          {"andersen", RutherfordScreening::andersen}, {"universal", RutherfordScreening::universal}});
     settings.crossSection.includeElastic = read(cross, "include_elastic", true);
+    settings.crossSection.weighting = choice(cross, "weighting", CrossSectionWeighting::fast,
+        {{"fast", CrossSectionWeighting::fast}, {"gaussian_analytic", CrossSectionWeighting::gaussian_analytic},
+         {"gaussian_lookup", CrossSectionWeighting::gaussian_lookup}});
     MeasurementCalculation detector;
     detector.measurement = m.label;
     detector.detected = choice(section({"calculation"}), "detected_product", DetectedProduct::first,

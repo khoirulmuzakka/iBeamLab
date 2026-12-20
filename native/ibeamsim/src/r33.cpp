@@ -415,7 +415,24 @@ double R33CrossSection::mb_per_sr(const CrossSectionQuery &query) const {
 }
 
 double R33CrossSection::mean_mb_per_sr(const CrossSectionQuery &query, double lo, double hi) const {
-    const auto rutherford = [&] { return RutherfordCrossSection{}.mean_mb_per_sr(query, lo, hi); };
+    return evaluate(query, lo, hi, nullptr);
+}
+
+double R33CrossSection::ordered_mb_per_sr(const CrossSectionQuery &query, double lo, double hi,
+                                        CrossSectionCursor &cursor) const {
+    return evaluate(query, lo, hi, &cursor);
+}
+
+double R33CrossSection::weighting_value(const CrossSectionQuery &query) const {
+    return evaluate(query, query.energyKeV, query.energyKeV, nullptr, true);
+}
+
+double R33CrossSection::evaluate(const CrossSectionQuery &query, double lo, double hi,
+                                CrossSectionCursor *cursor, bool weighting) const {
+    const auto rutherford = [&] {
+        return weighting ? RutherfordCrossSection{}.weighting_value(query)
+                         : RutherfordCrossSection{}.mean_mb_per_sr(query, lo, hi);
+    };
     bool explicitRutherford = false;
     const auto channel = channels_.find(channel_key(query.channel));
     bool coveredRutherford=false;
@@ -425,7 +442,8 @@ double R33CrossSection::mean_mb_per_sr(const CrossSectionQuery &query, double lo
             continue;
         if (query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV) {
             if (entry.table)
-                return entry.table->mean_mb_per_sr(query,lo,hi);
+                return cursor ? entry.table->ordered_mb_per_sr(query, lo, hi, *cursor)
+                              : entry.table->mean_mb_per_sr(query, lo, hi);
             coveredRutherford=true;
         }
         explicitRutherford |= !entry.table;
@@ -438,7 +456,8 @@ double R33CrossSection::mean_mb_per_sr(const CrossSectionQuery &query, double lo
         if (!entry.matches(query.channel,query.detected,query.labCosine) ||
             query.energyKeV<entry.minimumKeV || query.energyKeV>entry.maximumKeV)
             continue;
-        const auto value=entry.table->tabulated_value(query.energyKeV);
+        const auto value = cursor ? entry.table->ordered_tabulated_value(query.energyKeV, *cursor)
+                                  : entry.table->tabulated_value(query.energyKeV);
         auto normalization=query;
         normalization.screening=RutherfordScreening::none;
         const auto isotopeYield=RutherfordCrossSection{}.mb_per_sr(normalization);
@@ -529,6 +548,34 @@ void R33CrossSection::append_energy_boundaries(const ReactionChannel &channel,
     append(channels_,channel_key(channel));
     if (channel.elastic())
         append(natural_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
+}
+
+const LabCrossSectionTable *R33CrossSection::linear_ordinate_table(const CrossSectionQuery &q) const {
+    const auto channel = channels_.find(channel_key(q.channel));
+    if (channel != channels_.end())
+        for (const auto index : channel->second) {
+            const auto &entry = tables_[index];
+            if (entry.table && entry.matches(q.channel, q.detected, q.labCosine) &&
+                q.energyKeV >= entry.minimumKeV && q.energyKeV <= entry.maximumKeV)
+                return entry.table->linear_ordinate_table(q);
+        }
+    return nullptr;
+}
+
+void R33CrossSection::append_weighting_knots(const ReactionChannel &channel, DetectedProduct detected,
+                                            double cosine, std::vector<double> &knots) const {
+    append_energy_boundaries(channel, detected, cosine, knots);
+    const auto append = [&](const auto &index, const auto &key) {
+        if (const auto found = index.find(key); found != index.end())
+            for (const auto i : found->second) {
+                const auto &entry = tables_[i];
+                if (entry.table && entry.matches(channel, detected, cosine))
+                    entry.table->append_knots(entry.minimumKeV, entry.maximumKeV, knots);
+            }
+    };
+    append(channels_, channel_key(channel));
+    if (channel.elastic())
+        append(natural_, entrance_key(channel.projectile, {channel.target.atomicNumber, 0, 0.}));
 }
 
 void R33CrossSection::append_step_intervals(const ReactionChannel &channel,

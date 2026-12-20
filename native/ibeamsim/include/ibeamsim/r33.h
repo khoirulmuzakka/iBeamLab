@@ -39,8 +39,14 @@ public:
     explicit R33CrossSection(const std::vector<R33Selection> &selections);
     double mb_per_sr(const CrossSectionQuery &) const override;
     double mean_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV) const override;
+    double ordered_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV,
+                             CrossSectionCursor &) const override;
     void append_energy_boundaries(const ReactionChannel &, DetectedProduct, double,
                                   std::vector<double> &) const override;
+    void append_weighting_knots(const ReactionChannel &, DetectedProduct, double,
+                                std::vector<double> &) const override;
+    const LabCrossSectionTable *linear_ordinate_table(const CrossSectionQuery &) const override;
+    double weighting_value(const CrossSectionQuery &) const override;
     void append_step_intervals(const ReactionChannel &, DetectedProduct, double,
                                std::vector<CrossSectionStepInterval> &) const override;
     void append_reactions(Ion, Ion, DetectedProduct, double,
@@ -52,6 +58,7 @@ public:
     std::string provenance() const override;
 
 private:
+    double evaluate(const CrossSectionQuery &, double, double, CrossSectionCursor *, bool weighting = false) const;
     struct Entry {
         ReactionChannel channel;
         double cosine;

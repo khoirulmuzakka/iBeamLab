@@ -44,6 +44,7 @@ default_elastic = "rutherford"
 r33_folder = "../physics_data/cross_sections"
 # Use "none", "lecuyer", "andersen", or "universal".
 rutherford_screening = "none"
+weighting = "fast" # fast, gaussian_analytic, or gaussian_lookup
 
 # Example schedule for 1H on 16O at 150 degrees. Match beam and geometry
 # before enabling. At a shared endpoint the next interval takes precedence.
@@ -102,7 +103,7 @@ fixed_energy_loss_kev = 2.0
 model = "none"
 # Optional Bohr nuclear energy-loss variance. This is separate from nuclear stopping.
 nuclear_model = "none"
-distribution = "gaussian"
+distribution = "gaussian" # gaussian or asymmetric_gaussian
 
 [calculation.scattering]
 # Use "Amsel" or "Szilagyi" with a stopping provider.

@@ -1,4 +1,6 @@
 #include "spectrum_fixture.h"
+#include "../src/detector_response.h"
+#include "../src/reaction_lookup.h"
 #include <future>
 #include <ibeamsim/engine.h>
 #ifdef IBEAMSIM_TEST_IBEAMLAB
@@ -20,7 +22,332 @@ void require(bool condition, const char *description) {
         throw std::runtime_error(description);
 }
 
+void test_gaussian_reaction() {
+    const auto p = sim::ion("1H"), cu = sim::ion("Cu", 63);
+    const sim::ReactionChannel reaction{p, cu, p, cu};
+    const auto table = std::make_shared<sim::LabCrossSectionTable>(
+        reaction, sim::DetectedProduct::first, 150.,
+        std::vector<sim::CrossSectionPoint>{{1600., 0.}, {1730., 0.}, {1740., 1000.},
+                                            {1750., 0.}, {1850., 0.}}, "resonance fixture");
+    const double mean = 1725., sigma = 20.;
+    const double cosine = std::cos(150. * std::numbers::pi / 180.);
+    const sim::CrossSectionQuery query{reaction, sim::DetectedProduct::first, mean, cosine, {}};
+    std::vector<double> knots;
+    table->append_weighting_knots(reaction, query.detected, cosine, knots);
+    const auto result = sim::reaction_moments::integrate(*table, query, 0, sigma * sigma, 10., 3000., knots);
+    double area = 0., first = 0., second = 0.;
+    constexpr int steps = 20000;
+    for (int i = 0; i < steps; ++i) {
+        const double energy = 1730. + (i + .5) * 20. / steps;
+        const double delta = energy - mean;
+        const double measure = table->tabulated_value(energy) * std::exp(-.5 * delta * delta / (sigma * sigma)) *
+                               (20. / steps) / (sigma * std::sqrt(2. * std::numbers::pi));
+        area += measure;
+        first += delta * measure;
+        second += delta * delta * measure;
+    }
+    require(std::abs(result.crossSection - area) < 1e-6 &&
+            std::abs(result.energy - (mean + first / area)) < 1e-7 &&
+            std::abs(result.variance - (second / area - std::pow(first / area, 2))) < 1e-6,
+            "Gaussian cross-section moments agree with independent resonance quadrature");
+
+    const sim::LabCrossSectionTable ratio(reaction, query.detected, 150.,
+        {{1700., 1.}, {1730., 4.}, {1760., 1.}}, "ratio fixture", sim::CrossSectionUnits::rutherford_ratio);
+    knots.clear();
+    ratio.append_weighting_knots(reaction, query.detected, cosine, knots);
+    const auto weightedRatio = sim::reaction_moments::integrate(ratio, query, 0, sigma * sigma, 10., 3000., knots);
+    auto unit = query;
+    unit.energyKeV = 1.;
+    unit.solution = sim::two_body(reaction, query.detected, 1., cosine).values[0];
+    const double normalization = sim::RutherfordCrossSection{}.mb_per_sr(unit);
+    double ratioReference = 0.;
+    for (int i = 0; i < steps; ++i) {
+        const double energy = 1700. + (i + .5) * 60. / steps;
+        const double z = (energy - mean) / sigma;
+        ratioReference += 60. / steps * std::exp(-.5 * z * z) / (sigma * std::sqrt(2. * std::numbers::pi)) *
+                          ratio.tabulated_value(energy) * normalization / (energy * energy);
+    }
+    require(std::abs(weightedRatio.crossSection - ratioReference) < ratioReference * 1e-8,
+            "Gaussian weighting integrates the physical Rutherford ratio and preserves uncovered probability");
+
+    auto experiment = copper();
+    experiment.sample.layers[0].species[0].isotopes = {{63, 1.}};
+    auto &measurement = experiment.setup.measurements[0];
+    measurement.beam.energy = mean;
+    measurement.beam.spread = sigma * 2.3548200450309493;
+    sim::CalculationSettings settings;
+    settings.crossSection.provider = table;
+    ibeamcore::simulation::Result spectrum;
+    Simulator(settings).simulate(experiment, spectrum);
+    require(!spectrum.failure && total(spectrum.spectra.at(0).counts) == 0.,
+            "fast cross section uses the nominal energy outside the resonance");
+    settings.crossSection.weighting = sim::CrossSectionWeighting::gaussian_analytic;
+    Simulator(settings).simulate(experiment, spectrum);
+    const auto solution = sim::two_body(reaction, query.detected, result.energy, cosine);
+    require(!spectrum.failure && std::abs(total(spectrum.spectra.at(0).counts) - area) < 1e-4 &&
+            std::abs(centroid(spectrum.spectra.at(0).counts, measurement.detector) - solution.values[0].energyKeV) < .02,
+            "accurate mode moves the reaction yield and centroid toward the resonance");
+
+    const auto analytic = spectrum.spectra.at(0).counts;
+    settings.crossSection.weighting = sim::CrossSectionWeighting::gaussian_lookup;
+    Simulator(settings).simulate(experiment, spectrum);
+    require(!spectrum.failure && std::abs(total(spectrum.spectra.at(0).counts) - area) < area * .002 &&
+            std::abs(centroid(spectrum.spectra.at(0).counts, measurement.detector) - solution.values[0].energyKeV) < .05,
+            "Gaussian lookup reproduces the integrated resonance yield and centroid");
+    const auto &cachedCounts = spectrum.spectra.at(0).counts;
+    double difference = 0.;
+    for (std::size_t i = 0; i < std::min(analytic.size(), cachedCounts.size()); ++i)
+        difference += std::abs(analytic[i] - cachedCounts[i]);
+    require(difference < .002 * area, "Gaussian lookup reproduces the resonance spectrum");
+
+    sim::reaction_moments::Lookup lookup;
+    lookup.prepare(table);
+    auto &surface = lookup.surface(query, 0, 10., *table);
+    const auto evaluate = [&](double energy, double v, double upper) {
+        return lookup.evaluate(surface, *table, energy, v, upper, surface.knots);
+    };
+    const auto cached = evaluate(mean + .15, sigma * sigma, 3000.);
+    auto shifted = query;
+    shifted.energyKeV += .15;
+    const auto reference = sim::reaction_moments::integrate(*table, shifted, 0, sigma * sigma, 10., 3000., surface.knots);
+    require(std::abs(cached.crossSection / reference.crossSection - 1.) < .002 &&
+            std::abs(cached.energy - reference.energy) < .04 &&
+            std::abs(std::sqrt(cached.variance) - std::sqrt(reference.variance)) < .04,
+            "Gaussian lookup interpolates off-grid Gaussian moments");
+    const auto truncated = evaluate(mean + .15, sigma * sigma, 1738.);
+    const auto exactTruncated = sim::reaction_moments::integrate(*table, shifted, 0, sigma * sigma, 10., 1738., surface.knots);
+    require(truncated.crossSection == exactTruncated.crossSection && truncated.energy == exactTruncated.energy &&
+            truncated.variance == exactTruncated.variance && truncated.crossSection != cached.crossSection,
+            "Gaussian lookup uses analytic weighting at the physical support boundary");
+}
+
+void test_gaussian_lookup_reuse() {
+    class Constant final : public sim::DifferentialCrossSection {
+    public:
+        explicit Constant(double rate) : rate_(rate) {}
+        double mb_per_sr(const sim::CrossSectionQuery &) const override {
+            ++evaluations;
+            return rate_;
+        }
+        std::string provenance() const override { return "lookup fixture"; }
+        mutable std::size_t evaluations = 0;
+    private:
+        double rate_;
+    };
+    const auto p = sim::ion("1H"), cu = sim::ion("Cu", 63);
+    const sim::CrossSectionQuery query{{p, cu, p, cu}, sim::DetectedProduct::first, 1700.2, -1., {}};
+    sim::reaction_moments::Lookup lookup;
+    const auto provider = std::make_shared<Constant>(10.);
+    lookup.prepare(provider);
+    auto &surface = lookup.surface(query, 0, 10., *provider);
+    const auto first = lookup.evaluate(surface, *provider, query.energyKeV, 81., 3000., surface.knots);
+    const auto initialEvaluations = provider->evaluations;
+    lookup.prepare(provider);
+    const auto next = lookup.evaluate(surface, *provider, 1700.21, 81., 3100., surface.knots);
+    require(initialEvaluations > 0 && provider->evaluations == initialEvaluations &&
+            std::abs(first.crossSection - 10.) < 1e-8 && std::abs(next.crossSection - 10.) < 1e-8,
+            "Gaussian lookup reuses a populated interior cell across beam settings");
+    const auto other = std::make_shared<Constant>(20.);
+    lookup.prepare(other);
+    auto &replacement = lookup.surface(query, 0, 10., *other);
+    const auto changed = lookup.evaluate(replacement, *other, query.energyKeV, 81., 3000., replacement.knots);
+    require(other->evaluations > 0 && std::abs(changed.crossSection - 20.) < 1e-8,
+            "Gaussian lookup invalidates cached moments when the provider changes");
+}
+
+void test_asymmetric_straggling() {
+    const auto p = sim::ion("1H"), cu = sim::ion("Cu", 63);
+    const sim::ReactionChannel reaction{p, cu, p, cu};
+    const sim::CrossSectionQuery query{reaction, sim::DetectedProduct::first, 1700., -1., {}};
+    sim::LabCrossSectionTable table(reaction, query.detected, 180., {{1500., 10.}, {1900., 10.}}, "flat fixture");
+    const std::array knots{1500., 1900.};
+    const auto moments = sim::reaction_moments::integrate_asymmetric(table, query, 0, 100., -400., 10., 3000., knots);
+    require(std::abs(moments.crossSection - 10.) < 1e-8 && std::abs(moments.energy - 1700.) < 1e-7 &&
+            std::abs(moments.variance - 100.) < 1e-6 && std::abs(moments.third + 400.) < 1e-5,
+            "two-piece Gaussian weighting preserves all three moments for a flat cross section");
+
+    const sim::LabCrossSectionTable sloped(reaction, query.detected, 180.,
+                                          {{1500., 8.}, {1900., 12.}}, "affine fixture");
+    for (double upper : {1702., 3000.}) {
+        const auto reference = sim::reaction_moments::integrate_asymmetric(
+            sloped, query, 0, 100., -400., 10., upper, knots);
+        const auto smooth = sim::reaction_moments::local_quadratic(
+            1700., 100., -400., 100., 9., 10., 11., 10., upper);
+        require(std::abs(smooth.crossSection - reference.crossSection) < 1e-10 &&
+                std::abs(smooth.energy - reference.energy) < 1e-8 &&
+                std::abs(smooth.variance - reference.variance) < 1e-7 &&
+                std::abs(smooth.third - reference.third) < 1e-6,
+                "smooth asymmetric weighting preserves the analytic moments with and without clipping");
+    }
+
+    const auto shape = sim::straggling_shape::TwoPieceNormal::from_moments(0., 100., -400.);
+    std::vector<double> edges(2401);
+    for (std::size_t i = 0; i < edges.size(); ++i)
+        edges[i] = -120. + .1 * static_cast<double>(i);
+    ibeamcore::Counts direct(edges.size() - 1), lookup(direct.size());
+    sim::detector_response::accumulate_asymmetric(edges, direct, -1., 1., shape, 1., false, .1);
+    sim::detector_response::accumulate_asymmetric(edges, lookup, -1., 1., shape, 1., true, .1);
+    double difference = 0.;
+    for (std::size_t i = 0; i < direct.size(); ++i)
+        difference += std::abs(direct[i] - lookup[i]);
+    require(std::abs(total(direct) - 1.) < 1e-12 && std::abs(total(lookup) - 1.) < 1e-12 && difference < 1e-5,
+            "asymmetric interval lookup conserves yield and agrees with analytic rendering");
+
+    // One half is broad enough for six-channel blocks and the other is narrow.
+    // The energy interval puts both joins in the same channel.
+    for (const auto unequal : {sim::straggling_shape::TwoPieceNormal{0., 4., .1},
+                             sim::straggling_shape::TwoPieceNormal{0., .1, 4.}}) {
+        ibeamcore::Counts exact(direct.size()), blocked(direct.size());
+        sim::detector_response::accumulate_asymmetric(edges, exact, .02, .08, unequal, 1., false, .1);
+        sim::detector_response::accumulate_asymmetric(edges, blocked, .02, .08, unequal, 1., true, .1);
+        double error = 0.;
+        for (std::size_t channel = 0; channel < exact.size(); ++channel) {
+            require(blocked[channel] >= 0., "asymmetric response bins remain nonnegative across joins");
+            error += std::abs(exact[channel] - blocked[channel]);
+        }
+        require(std::abs(total(blocked) - 1.) < 1e-12 && error < 5e-5,
+                "independent asymmetric tail blocks preserve yield and match integrated channels");
+    }
+
+    auto experiment = copper(.001);
+    experiment.sample.layers[0].species[0].isotopes = {{63, 1.}};
+    experiment.sample.foils = {{"RBS", {{3000., 0., 0., 0., {{"Cu", 1., {}}}}}, 0.}};
+    auto &measurement = experiment.setup.measurements[0];
+    measurement.detector.resolution = .2;
+    measurement.detector.calibrationLinear = .1;
+    const double cosine = std::cos(150. * std::numbers::pi / 180.);
+    const double mean = sim::two_body(reaction, query.detected, measurement.beam.energy, cosine).values[0].energyKeV - 300.;
+    measurement.detector.calibrationOffset = mean - 60.;
+    sim::CalculationSettings settings;
+    settings.channels = 1200;
+    settings.straggling.model = sim::StragglingModel::bohr;
+    settings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
+        std::vector<sim::ElementStoppingTable>{{p, "Cu", {{0., {.1, 0.}}, {4000., {.1, 0.}}}}}, "flat stopping");
+    ibeamcore::simulation::Result gaussian, asymmetric;
+    Simulator(settings).simulate(experiment, gaussian);
+    settings.straggling.distribution = sim::StragglingDistribution::asymmetric_gaussian;
+    Simulator(settings).simulate(experiment, asymmetric);
+    require(!gaussian.failure && !asymmetric.failure, "Gaussian and asymmetric foil transport complete");
+    const auto &symmetricCounts = gaussian.spectra.at(0).counts;
+    const auto &skewedCounts = asymmetric.spectra.at(0).counts;
+    const auto third = [&](const auto &counts) {
+        double result = 0.;
+        const double center = centroid(counts, measurement.detector);
+        for (std::size_t i = 0; i < counts.size(); ++i)
+            result += counts[i] * std::pow(measurement.detector.calibrationOffset + .1 * i - center, 3);
+        return result / total(counts);
+    };
+    require(std::abs(total(symmetricCounts) / total(skewedCounts) - 1.) < 1e-6 &&
+            std::abs(centroid(skewedCounts, measurement.detector) - mean) < .02 &&
+            std::abs(third(symmetricCounts)) < .01 && third(skewedCounts) < -10.,
+            "asymmetric foil transport conserves yield and mean and generates the low-energy tail");
+}
+
+class ConstantTransportFixture final : public sim::StoppingPowerProvider {
+public:
+    sim::StoppingPower evaluate(sim::Ion, const ibeamcore::Layer &material, double) const override {
+        return {material.species.size() == 1 ? .5 : .6, 0.};
+    }
+
+    void evaluate_grid(sim::Ion ion, const ibeamcore::Layer &material, double origin,
+                       double spacing, std::span<sim::StoppingPower> out, std::size_t offset) const override {
+        ++grids;
+        if (directOnly)
+            throw std::out_of_range("fixture supplies point values only");
+        StoppingPowerProvider::evaluate_grid(ion, material, origin, spacing, out, offset);
+    }
+
+    std::string provenance() const override { return "constant transport fixture"; }
+    bool directOnly = false;
+    mutable std::size_t grids = 0;
+};
+
+class NarrowCrossSectionFixture final : public sim::DifferentialCrossSection {
+public:
+    double mb_per_sr(const sim::CrossSectionQuery &query) const override {
+        return query.energyKeV >= 2901. && query.energyKeV <= 2907. ? 10. : 0.;
+    }
+
+    void append_energy_boundaries(const sim::ReactionChannel &, sim::DetectedProduct, double,
+                                  std::vector<double> &boundaries) const override {
+        boundaries.insert(boundaries.end(), {2901., 2907.});
+    }
+
+    std::string provenance() const override { return "narrow cross-section fixture"; }
+};
+
+void test_material_transport() {
+    auto sample = copper(400.);
+    sample.sample.layers.push_back(sample.sample.layers.front());
+    sample.sample.foils = {{"RBS", {sample.sample.layers.front()}, 0.}};
+    const auto provider = std::make_shared<ConstantTransportFixture>();
+    sim::CalculationSettings settings;
+    settings.stopping.electronic = provider;
+    Simulator engine(settings, 1);
+    ibeamcore::simulation::Result result;
+    engine.simulate(sample, result);
+    require(provider->grids == 1, "incident, exit, repeated layer, and foil share one transport grid");
+    sample.sample.layers[0].thickness *= 1.5;
+    engine.simulate(sample, result);
+    require(provider->grids == 1, "thickness-only changes reuse the transport grid");
+    const auto tabulated = result.spectra[0].counts;
+
+    const auto direct = std::make_shared<ConstantTransportFixture>();
+    direct->directOnly = true;
+    settings.stopping.electronic = direct;
+    Simulator(settings, 1).simulate(sample, result);
+    double error = 0.;
+    for (std::size_t i = 0; i < tabulated.size(); ++i)
+        error += std::abs(tabulated[i] - result.spectra[0].counts[i]);
+    require(error < total(tabulated) * 1e-10, "constant-power integral and direct fallback agree");
+
+    sample.sample.layers[0].species = {{"Cu", .8, {}}, {"Ni", .2, {}}};
+    engine.simulate(sample, result);
+    require(provider->grids == 3, "provider invalidation rebuilds the two active materials");
+    sample.sample.layers[0].species = {{"Cu", .7, {}}, {"Ni", .3, {}}};
+    engine.simulate(sample, result);
+    require(provider->grids == 4, "composition change builds only the changed material grid");
+
+    settings.stopping.electronic = provider;
+    settings.transport.incident.mode = sim::StepMode::fixed;
+    settings.transport.incident.fixedEnergyLossKeV = 128.;
+    settings.crossSection.provider = std::make_shared<NarrowCrossSectionFixture>();
+    Simulator(settings, 1).simulate(copper(400.), result);
+    require(std::abs(total(result.spectra[0].counts) - 120.) < 1e-8,
+            "energy-driven bricks respect a reaction window narrower than the fixed step");
+}
+
 void tests() {
+    test_asymmetric_straggling();
+    test_gaussian_reaction();
+    test_gaussian_lookup_reuse();
+    {
+        const auto projectile = sim::ion("1H"), target = sim::ion("Cu", 63);
+        const sim::ReactionChannel channel{projectile, target, projectile, target};
+        std::vector<sim::CrossSectionPoint> knots;
+        for (int i = 0; i <= 100; ++i)
+            knots.push_back({1000. + i, 1. + (i % 7) * (i % 7)});
+        const sim::LabCrossSectionTable table(channel, sim::DetectedProduct::first, 180., knots, "cursor fixture");
+        const sim::LabCrossSectionTable second(channel, sim::DetectedProduct::first, 180.,
+                                               {{1020., 2.}, {1070., 3.}}, "second cursor fixture");
+        sim::CrossSectionCursor cursor;
+        const auto check = [&](const auto &provider, double energy, double halfWidth) {
+            const auto solution = sim::two_body(channel, sim::DetectedProduct::first, energy, -1.);
+            const sim::CrossSectionQuery query{channel, sim::DetectedProduct::first, energy, -1.,
+                                               solution.values[0], solution.size};
+            require(provider.ordered_mb_per_sr(query, energy - halfWidth, energy + halfWidth, cursor) ==
+                    provider.mean_mb_per_sr(query, energy - halfWidth, energy + halfWidth),
+                    "ordered cross-section evaluation preserves tabulated values and integrals");
+        };
+        for (double energy = 1100.; energy >= 1000.; energy -= .25) {
+            check(table, energy, .625);
+            check(table, energy, 0.);
+        }
+        check(table, 1095., 1.);
+        check(second, 1070., .5);
+        check(table, 1000., 0.);
+    }
+    test_material_transport();
     auto experiment = copper();
     auto &measurement = experiment.setup.measurements[0];
     const auto h = sim::ion("1H"), cu = sim::ion("Cu", 63);

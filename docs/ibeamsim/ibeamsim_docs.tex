@@ -88,34 +88,30 @@ supply stopping for its declared composition directly. The incoming leg
 uses projectile stopping, while the outgoing leg and foil use stopping for
 the detected species.
 
-For a remaining path \(u_{\mathrm{rem}}\) in the current material, the
-stepwise solver chooses
-\begin{align}
-  h &= \min\!\left(u_{\mathrm{rem}},
-    \frac{\min(\Delta E_{\max},E/4)}{S(E)}\right), \\[2pt]
-  E_{\mathrm{mid}} &= E-\tfrac12 hS(E), \\
-  E_{\mathrm{next}} &= \max\!\left(0,E-hS(E_{\mathrm{mid}})\right).
-\end{align}
-For \(S(E)=0\), the step spans the remaining path without energy loss.
-The incident calculation uses the mean of the endpoint energies as the
-representative collision energy for a brick. The spectrum uses the
-transported brick faces to represent its finite depth extent.
-
-For repeated outgoing ion transport in thick target layers, the
-solver can tabulate the areal range above the cutoff \(E_{\mathrm{cut}}\),
+The engine uses the same range integral for the projectile, detected
+product, and detector foil in each homogeneous material,
 \begin{equation}
   R(E)=\int_{E_{\mathrm{cut}}}^{E}\frac{dE'}{S(E')},
   \qquad
   E_{\mathrm{out}}=R^{-1}\!\bigl(R(E_{\mathrm{in}})-u\bigr).
 \end{equation}
-The table uses trapezoidal integration on a uniform energy grid, followed
-by linear interpolation of range and inverse range. The grid spacing is the
-outgoing adaptive cap, limited to 128 keV and divided by four when variance
-is tabulated. Range lookup applies where the tabulated range is strictly
-increasing and covers the required energy interval. Other paths use stepwise
-integration. If \(u\geq R(E_{\mathrm{in}})\), the particle reaches the
-cutoff and its contribution is discarded. The simulator also discards
-products at or below the cutoff after stepwise transport.
+For an incident brick, the step policy selects the rear energy, limited by
+the next cross-section boundary and transport cutoff. The areal path is
+\(u=R(E_{\mathrm{in}})-R(E_{\mathrm{out}})\). If the layer boundary
+limits the path, the engine evaluates the inverse range to obtain the
+rear energy. The mean of the face energies is the representative
+collision energy, and the transported faces define the interval used
+to render the spectrum.
+
+The integrals use trapezoidal quadrature and linear interpolation on a
+uniform energy grid. Its spacing is limited by both configured step values,
+with a cap of 8 keV without variance or 4 keV with variance. The grid must
+cover the required energy interval and have strictly increasing range.
+When the grid cannot be built, direct integration uses the stopping power
+evaluated at the midpoint of a path step. A material with zero stopping
+across a step leaves the particle energy unchanged. A particle that
+reaches the cutoff contributes only through the surviving part of its
+brick.
 
 \section{Elastic collision kinematics}
 
@@ -219,26 +215,25 @@ This reduces to \(K^2\) in the elastic case. A nonelastic channel contributes
 only where its absolute cross-section table covers the collision.
 
 With Bohr straggling enabled, the variance \(V\) is propagated over each
-transport step. Following the SIMNRA guide~\cite{simnra}, the update is
+transport step. The Bohr electronic variance production rate is
 \begin{equation}
-  V_{\mathrm{out}} =
-    \left[\frac{\epsilon(E_{\mathrm{out}})}{\epsilon(E_{\mathrm{in}})}\right]^2
-    V_{\mathrm{in}} +
-    2.6\times10^{-4} Z_1^2\,\Delta x \sum_e c_e Z_e .
+  G_{\mathrm{Bohr}}(E) =
+    2.6\times10^{-4} Z_1^2 \sum_e c_e Z_e ,
 \end{equation}
-Here \(\Delta x\) is the path areal thickness in \(10^{15}\) atoms/cm\(^2\),
-and \(V\) is expressed in keV\(^2\). The stopping ratio is taken as one
-when the entrance stopping is zero. The engine applies the kinematic
-derivative to incident variance and propagates the resulting product
-variance through the target and detector foil. Bohr and Chu use a midpoint
-variance for the brick. Chu--Yang uses the mean of the two transported
-face variances for a brick that survives in full. The detector variance
-is added before bin integration.
+in \(\mathrm{keV}^2\) per \(10^{15}\) atoms/cm\(^2\) of path.
+The integral calculation combines the enabled variance sources and
+propagates the resulting variance through the material. Direct stepping
+uses the stopping-ratio update described in the SIMNRA guide~\cite{simnra}.
+The engine applies the squared kinematic derivative to the projectile
+variance at each face and propagates the product variance through the
+target and detector foil. For Bohr, Chu, and Chu--Yang, a fully
+transmitted brick uses the mean of the two transported face variances.
+Detector variance is added before integrating over the channel bins.
 
 For Chu and Chu--Yang, the statistical term uses the atomic-fraction sum
 \(\sum_e c_e Z_e F(E/M_1,Z_1,Z_e)\) in place of \(\sum_e c_e Z_e\).
-The engine evaluates \(F\) at the local midpoint energy of the transport
-segment. For Chu, \(F=H\) is interpolated from \texttt{CHU\_CORR.DAT}
+The engine evaluates \(F\) on the transport grid or at the midpoint
+energy when stepping directly. For Chu, \(F=H\) is interpolated from \texttt{CHU\_CORR.DAT}
 and uses the endpoint factor outside the table range. For Chu--Yang the
 solid-target correction is
 \begin{equation}
@@ -272,6 +267,32 @@ simulator integrates the response across the interval between its
 transported faces, then sums channel counts over depths, isotopes, and
 kinematic branches. With zero Gaussian width, counts are apportioned by
 the overlap between that interval and each channel.
+
+\subsection{Asymmetric Gaussian straggling}
+
+The optional asymmetric distribution uses the joined half-Gaussians of
+SIMNRA section~4.10~\cite{simnra}. Given the mean, variance, and third central
+moment \(M\), the engine solves the two-piece normal moment equations for
+the mode and the two widths. If the requested skewness lies outside the
+family's range, the fit is capped before either half vanishes.
+
+For a nonrelativistic free-electron Coulomb transfer spectrum proportional to
+\(T^{-2}\), the third energy cumulant per unit path is
+\(-G_{\mathrm{Bohr}}T_{\max}/2\), with
+\(T_{\max}=4m_e m E/(m_e+m)^2\) for ion mass \(m\). The selected electronic
+straggling model still gives the variance. In a homogeneous layer the
+transport uses the same range coordinates as for variance. The electronic
+source is integrated with one additional inverse power of the stopping
+power, and the propagated third moment scales with the cube of the local
+stopping ratio. The outgoing kinematic derivative also enters cubed.
+Detector resolution, small-angle scattering, porosity, and nuclear
+straggling add variance without a third-moment source in this implementation.
+
+Accurate cross-section weighting integrates the two incident half-Gaussians
+and combines their conditional moments before transport. The renderer
+integrates the resulting two-piece response over the transported energy
+interval and channel edges. Gaussian Lookup uses analytic weighting in
+this mode because its cache does not include incident skewness.
 
 \subsection{Optional pileup}
 
@@ -327,7 +348,7 @@ when stopping varies little within the brick. A line or resonance
 concentrated inside one brick can still shift the distribution of counts
 within that brick even when its integrated yield is accurate.
 
-\subsection{Transported faces and outgoing range tables}
+\subsection{Transported faces and shared transport integrals}
 
 The two brick faces give the detector-entry energy interval
 \([E_a,E_b]\), with the energies ordered after transport. A transported
@@ -348,7 +369,7 @@ reduces the oscillations produced by depositing isolated midpoint peaks
 from widely spaced bricks. It treats the unbroadened yield density as
 uniform across the detector-energy interval.
 
-For an outgoing path, the range equation replaces repeated integration
+For a homogeneous path, the range equation replaces repeated integration
 over the same homogeneous material with two interpolations and a
 subtraction. Let \(G(E)\) be the local variance production rate per unit
 path. For the stopping-ratio variance model, define
@@ -359,13 +380,23 @@ path. For the stopping-ratio variance model, define
   \left[\frac{V_{\mathrm{in}}}{S(E_{\mathrm{in}})^2}
         +J(E_{\mathrm{in}})-J(E_{\mathrm{out}})\right].
 \end{equation}
-The corresponding integral table avoids repeatedly evaluating straggling
-along eligible outgoing paths. Worker-local tables can be reused when the
-material, ion, grid, and physics match. For published stopping formulas,
-the worker caches energy-independent composition factors and continues to
-evaluate the energy-dependent terms. At an incident coverage boundary a
-bracketed secant solve usually locates the step endpoint in fewer stopping
-evaluations than pure bisection. Bisection remains available if needed.
+Within one homogeneous material the transformed state
+\begin{equation}
+  r=R(E),\qquad q=\frac{V}{S(E)^2}+J(E)
+\end{equation}
+advances by subtracting the path from \(r\) while keeping \(q\) constant.
+The incident loop uses the layer-entry form of \(q\), evaluating the
+difference in \(J\) relative to the entry energy to preserve precision.
+At a material boundary the engine recovers \(E\) and \(V\) and uses
+them as the initial conditions for the next material.
+
+Worker-local tables are keyed by ion, material composition, porosity,
+stopping and straggling settings, and grid. The same table serves different
+layer thicknesses and opposite directions of traversal. For published
+stopping formulas the worker also caches energy-independent composition
+factors. In a partially transmitted brick, the engine can propagate the
+detector cutoff backward through the remaining layers and foil to bound
+the surviving part.
 
 \subsection{Parallel fitting and measured trade-offs}
 
@@ -418,11 +449,12 @@ the fit.
 
 The current spectrum calculation assumes homogeneous planar layers and
 independent scattering events. It provides optional nuclear stopping,
-Gaussian Bohr, Chu, and Chu--Yang energy-loss straggling, Amsel and
+Bohr, Chu, and Chu--Yang energy-loss straggling, optional two-piece
+normal responses, Amsel and
 Szilagyi small-angle multiple scattering, and R33 import for elastic and
 single-branch two-body reaction data. Natural-target elastic data can
 supply a common Rutherford correction for isotope-resolved yields.
-Asymmetric straggling, gas-specific Yang coefficients, finite angular
+Gas-specific Yang coefficients, finite angular
 acceptance, and dual scattering are outside the current implementation.
 
 The native tests check analytic RBS and ERDA energies and yields, detector

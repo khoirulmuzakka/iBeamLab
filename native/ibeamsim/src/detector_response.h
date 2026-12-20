@@ -1,5 +1,6 @@
 #pragma once
 
+#include "two_piece_normal.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -82,19 +83,18 @@ inline void deposit_interval(std::span<const double> edges, std::span<double> co
                   double upper, double sigma, double yield, bool useLookup, double linearSpacing) {
     const double width = upper - lower;
     constexpr int gridScale = 2048;
-    constexpr int gridRadius = 8 * gridScale;
     constexpr int lookupRadius = 5 * gridScale;
     const auto primitive = [](double z) {
         return z * std::erfc(-z / std::numbers::sqrt2) / 2 +
                std::exp(-z * z / 2) / std::sqrt(2 * std::numbers::pi);
     };
     static const auto grid = [primitive] {
-        std::array<double, 2 * gridRadius + 1> values{};
+        std::array<double, 2 * lookupRadius + 1> values{};
         const double tail = primitive(-5.);
-        for (int i = -gridRadius; i <= gridRadius; ++i)
-            values[i + gridRadius] = gridScale * (primitive(static_cast<double>(i) / gridScale) - tail);
-        values[gridRadius - lookupRadius] = 0.;
-        values[gridRadius + lookupRadius] = lookupRadius;
+        for (int i = -lookupRadius; i <= lookupRadius; ++i)
+            values[i + lookupRadius] = gridScale * (primitive(static_cast<double>(i) / gridScale) - tail);
+        values.front() = 0.;
+        values.back() = lookupRadius;
         return values;
     }();
     // Sub-grid intervals magnify the interpolation error in the difference
@@ -114,27 +114,30 @@ inline void deposit_interval(std::span<const double> edges, std::span<double> co
                 return 0.;
             if (coordinate >= lookupRadius)
                 return coordinate;
-            const double shifted = coordinate + gridRadius;
+            const double shifted = coordinate + lookupRadius;
             const auto offset = static_cast<std::size_t>(shifted);
             const double first = grid[offset];
             return first + (shifted - static_cast<double>(offset)) * (grid[offset + 1] - first);
         };
-        const auto cumulative = [&](double edge) {
-            const double coordinate = (edge - lower) * scale;
+        const auto cumulative = [&](double coordinate) {
             return std::clamp(integralScale *
                 (integral(coordinate) - integral(coordinate - normalizedWidth)), 0., 1.);
         };
-        double previous = cumulative(edges[index]);
+        const double startCoordinate = (edges[index] - lower) * scale;
+        double previous = cumulative(startCoordinate);
         const double end = upper + extent;
+        const double coordinateStep = linearSpacing * scale;
+        double coordinate = startCoordinate;
         if (linearSpacing > 0 && sigma >= 8 * linearSpacing) {
             // For a broad response on a linear calibration, interpolate the
             // CDF at the odd edges of a six-channel block. The even edges
             // retain the tabulated values, including the block's total area.
             for (; index + 6 <= counts.size() && edges[index + 6] <= end; index += 6) {
                 const double c0 = previous;
-                const double c2 = std::max(c0, cumulative(edges[index + 2]));
-                const double c4 = std::max(c2, cumulative(edges[index + 4]));
-                const double c6 = std::max(c4, cumulative(edges[index + 6]));
+                const double c2 = std::max(c0, cumulative(coordinate + 2 * coordinateStep));
+                const double c4 = std::max(c2, cumulative(coordinate + 4 * coordinateStep));
+                coordinate += 6 * coordinateStep;
+                const double c6 = std::max(c4, cumulative(coordinate));
                 const double c1 = (5 * c0 + 15 * c2 - 5 * c4 + c6) / 16;
                 const double c3 = (-c0 + 9 * c2 + 9 * c4 - c6) / 16;
                 const double c5 = (c0 - 5 * c2 + 15 * c4 + 5 * c6) / 16;
@@ -150,7 +153,8 @@ inline void deposit_interval(std::span<const double> edges, std::span<double> co
             }
         }
         for (; index < counts.size() && edges[index] <= end; ++index) {
-            const double next = std::max(previous, cumulative(edges[index + 1]));
+            coordinate = linearSpacing > 0 ? coordinate + coordinateStep : (edges[index + 1] - lower) * scale;
+            const double next = std::max(previous, cumulative(coordinate));
             counts[index] += yield * (next - previous);
             previous = next;
         }
@@ -189,5 +193,119 @@ inline void accumulate(std::span<const double> edges, std::span<double> counts,
         deposit_interval(edges, counts, lower, upper, sigma, yield, useLookup, linearSpacing);
     else
         deposit_point(edges, counts, std::midpoint(lower, upper), sigma, yield, useLookup, linearSpacing);
+}
+
+inline void accumulate_asymmetric(std::span<const double> edges, std::span<double> counts,
+                                  double lower, double upper, const straggling_shape::TwoPieceNormal &shape,
+                                  double yield, bool useLookup, double linearSpacing) {
+    const double width = upper - lower;
+    const double widest = std::max(shape.lowSigma, shape.highSigma);
+    const bool interval = width > std::max(1e-8, widest * 1e-4);
+    constexpr int scale = 2048;
+    constexpr int radius = 8 * scale;
+    static const auto primitive = [] {
+        std::array<double, radius + 1> values{};
+        for (int i = 0; i <= radius; ++i) {
+            const double z = -static_cast<double>(i) / scale;
+            values[i] = .5 * z * std::erfc(-z / std::numbers::sqrt2) +
+                        std::exp(-.5 * z * z) / std::sqrt(2. * std::numbers::pi);
+        }
+        return values;
+    }();
+    const bool tabulatedInterval = useLookup && width >= 4. * widest / scale;
+    const double normalization = 2. / (shape.lowSigma + shape.highSigma);
+    const double lowScale = scale / shape.lowSigma, highScale = scale / shape.highSigma;
+    const double lowFactor = normalization * shape.lowSigma * shape.lowSigma;
+    const double highFactor = normalization * shape.highSigma * shape.highSigma;
+    const double shift = straggling_shape::normalMeanAbs * (shape.lowSigma - shape.highSigma);
+    const double inverseWidth = interval ? 1. / width : 0.;
+    const auto tabulatedPrimitive = [&](double coordinate) {
+        if (coordinate >= radius)
+            return 0.;
+        const auto index = static_cast<std::size_t>(coordinate);
+        return std::lerp(primitive[index], primitive[index + 1], coordinate - index);
+    };
+    const double lowJoin = lower + shape.mode, highJoin = upper + shape.mode;
+    const double start = lowJoin - responseExtent * shape.lowSigma;
+    const double end = highJoin + responseExtent * shape.highSigma;
+    auto index = channel_at(edges, start, linearSpacing);
+    const auto depositBin = [&](double next, double &previous) {
+        next = std::max(previous, next);
+        counts[index++] += yield * (next - previous);
+        previous = next;
+    };
+    if (!tabulatedInterval) {
+        const auto cumulative = [&](double edge) {
+            if (interval)
+                return std::clamp((shape.cdf_integral(edge - lower) - shape.cdf_integral(edge - upper)) *
+                                  inverseWidth, 0., 1.);
+            const auto energy = edge - std::midpoint(lower, upper);
+            return useLookup ? shape.cdf(energy, [](double z) {
+                return .5 * (1. + lookup_erf(z / std::numbers::sqrt2));
+            }) : shape.cdf(energy);
+        };
+        double previous = cumulative(edges[index]);
+        while (index < counts.size() && edges[index] <= end)
+            depositBin(cumulative(edges[index + 1]), previous);
+        return;
+    }
+    const auto left = [&](double edge) {
+        const double coordinate = (lowJoin - edge) * lowScale;
+        return std::clamp(lowFactor * inverseWidth *
+                          (tabulatedPrimitive(coordinate) - tabulatedPrimitive(coordinate + width * lowScale)),
+                          0., 1.);
+    };
+    const auto middle = [&](double edge) {
+        const double x = edge - lowJoin;
+        return std::clamp((x + shift + highFactor * tabulatedPrimitive(x * highScale) -
+                           lowFactor * tabulatedPrimitive((highJoin - edge) * lowScale)) * inverseWidth, 0., 1.);
+    };
+    const auto right = [&](double edge) {
+        const double coordinate = (edge - highJoin) * highScale;
+        return std::clamp(1. + highFactor * inverseWidth *
+                          (tabulatedPrimitive(coordinate + width * highScale) - tabulatedPrimitive(coordinate)),
+                          0., 1.);
+    };
+    const auto cumulative = [&](double edge) {
+        if (edge <= lowJoin)
+            return left(edge);
+        return edge < highJoin ? middle(edge) : right(edge);
+    };
+    double previous = cumulative(edges[index]);
+    const auto region = [&](double limit, double activeSigma, const auto &evaluate) {
+        if (linearSpacing > 0. && activeSigma >= 8. * linearSpacing) {
+            // Only the widths used within this region constrain the block.
+            while (index + 6 <= counts.size() && edges[index + 6] <= limit) {
+                const double c0 = previous;
+                const double c2 = std::max(c0, evaluate(edges[index + 2]));
+                const double c4 = std::max(c2, evaluate(edges[index + 4]));
+                const double c6 = std::max(c4, evaluate(edges[index + 6]));
+                const auto pair = [&](std::size_t offset, double low, double center, double high) {
+                    center = std::clamp(center, low, high);
+                    counts[index + offset] += yield * (center - low);
+                    counts[index + offset + 1] += yield * (high - center);
+                };
+                pair(0, c0, (5 * c0 + 15 * c2 - 5 * c4 + c6) / 16, c2);
+                pair(2, c2, (-c0 + 9 * c2 + 9 * c4 - c6) / 16, c4);
+                pair(4, c4, (c0 - 5 * c2 + 15 * c4 + 5 * c6) / 16, c6);
+                previous = c6;
+                index += 6;
+            }
+        }
+        while (index < counts.size() && edges[index + 1] <= limit)
+            depositBin(evaluate(edges[index + 1]), previous);
+    };
+    const auto crossJoin = [&](double join) {
+        if (index < counts.size() && edges[index] < join)
+            depositBin(cumulative(edges[index + 1]), previous);
+    };
+    region(lowJoin, shape.lowSigma, left);
+    crossJoin(lowJoin);
+    region(highJoin, std::min(shape.lowSigma, shape.highSigma), middle);
+    crossJoin(highJoin);
+    region(end, shape.highSigma, right);
+    if (index < counts.size() && edges[index] <= end)
+        depositBin(right(edges[index + 1]), previous);
+
 }
 } // namespace ibeamsim::detector_response

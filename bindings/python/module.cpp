@@ -832,6 +832,10 @@ reuse_target_topology : bool, default=True
     py::enum_<ibeamsim::GaussianEvaluation>(m, "GaussianEvaluation")
         .value("lookup", ibeamsim::GaussianEvaluation::lookup)
         .value("analytic", ibeamsim::GaussianEvaluation::analytic);
+    py::enum_<ibeamsim::CrossSectionWeighting>(m, "CrossSectionWeighting")
+        .value("fast", ibeamsim::CrossSectionWeighting::fast)
+        .value("gaussian_analytic", ibeamsim::CrossSectionWeighting::gaussian_analytic)
+        .value("gaussian_lookup", ibeamsim::CrossSectionWeighting::gaussian_lookup);
     py::enum_<ibeamsim::RutherfordScreening>(m, "RutherfordScreening")
         .value("none", ibeamsim::RutherfordScreening::none)
         .value("lecuyer", ibeamsim::RutherfordScreening::lecuyer)
@@ -887,6 +891,7 @@ reuse_target_topology : bool, default=True
         .def(py::init<>())
         FIELD(ibeamsim::CrossSectionSettings, rutherfordScreening)
         FIELD(ibeamsim::CrossSectionSettings, includeElastic)
+        FIELD(ibeamsim::CrossSectionSettings, weighting)
         .def_property("provider",
             [](const ibeamsim::CrossSectionSettings &settings) {
                 return std::const_pointer_cast<ibeamsim::DifferentialCrossSection>(settings.provider);

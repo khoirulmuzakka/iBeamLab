@@ -9,6 +9,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QScrollBar>
+#include <QTabBar>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDialog>
@@ -904,7 +906,23 @@ QWidget *Window::buildSettings(bool calculation) {
         auto *spread=group("Straggling","straggling");
         auto *electronic=qobject_cast<QComboBox *>(field(spread,"Straggling",{"calculation","straggling"},"model","none",{"none","bohr","chu","chu_yang"}));
         auto *nuclear=qobject_cast<QComboBox *>(field(spread,"Nuclear variance",{"calculation","straggling"},"nuclear_model","none",{"none","bohr"}));
-        auto *distribution=field(spread,"Distribution",{"calculation","straggling"},"distribution","gaussian",{"gaussian"});
+        auto *distribution=field(spread,"Distribution",{"calculation","straggling"},"distribution","gaussian",
+                                 {"gaussian","asymmetric_gaussian"});
+        auto *weighting=new QComboBox;
+        weighting->setObjectName("crossSectionWeighting");
+        weighting->addItem("Fast",QStringLiteral("fast"));
+        weighting->addItem("Gaussian Analytic",QStringLiteral("gaussian_analytic"));
+        weighting->addItem("Gaussian Lookup",QStringLiteral("gaussian_lookup"));
+        weighting->setToolTip("Use the incident energy distribution to calculate reaction yield and energy spread");
+        const auto weightingKey=qtext(project_.section({"calculation","cross_section"})["weighting"]
+                                          .value_or(std::string("fast")));
+        weighting->setCurrentIndex(std::max(0,weighting->findData(weightingKey)));
+        spread->addRow("Cross-section weighting",weighting);
+        connect(weighting,&QComboBox::currentIndexChanged,this,[this,weighting](int) {
+            project_.section({"calculation","cross_section"}).insert_or_assign(
+                "weighting",weighting->currentData().toString().toStdString());
+            changed();
+        });
         const auto updateDistribution=[=] {
             setFieldEnabled(spread,distribution,electronic->currentText()!="none" || nuclear->currentText()!="none");
         };
@@ -926,6 +944,43 @@ QWidget *Window::buildSettings(bool calculation) {
     }
     layout->addStretch();
     return scroll;
+}
+
+void Window::lockAnalysisEditors(bool locked) {
+    if (!locked) {
+        for (const auto &editor : analysisLockedEditors_)
+            if (editor)
+                editor->setEnabled(true);
+        analysisLockedEditors_.clear();
+        for (auto *table : {fitRegions_, fitParameters_})
+            table->setFocusPolicy(Qt::StrongFocus);
+        for (auto *button : layerEditButtons_)
+            button->setEnabled(true);
+        return;
+    }
+    const auto disable = [this](QWidget *editor) {
+        if (editor->isEnabled()) {
+            analysisLockedEditors_.append(editor);
+            editor->setEnabled(false);
+        }
+    };
+    for (auto *editor : settings_->findChildren<QWidget *>()) {
+        if (editor->window() != this)
+            continue;
+        if (auto *table = qobject_cast<QTableWidget *>(editor)) {
+            // Keep the table's headers and scroll bars available.
+            disable(table->viewport());
+            table->clearFocus();
+            table->setFocusPolicy(Qt::NoFocus);
+        } else if (qobject_cast<QLineEdit *>(editor) || qobject_cast<QComboBox *>(editor) ||
+                   qobject_cast<QAbstractSpinBox *>(editor) || qobject_cast<QAbstractButton *>(editor)) {
+            if (!qobject_cast<QTabBar *>(editor->parentWidget()) &&
+                !qobject_cast<QScrollBar *>(editor->parentWidget()) && editor != uncertaintyReportButton_)
+                disable(editor);
+        }
+    }
+    for (auto *button : layerEditButtons_)
+        button->setEnabled(false);
 }
 
 QWidget *Window::buildSample() {
@@ -961,6 +1016,7 @@ QWidget *Window::buildSample() {
     auto *remove = button(actions,"Remove");
     auto *up = button(actions,"↑");
     auto *down = button(actions,"↓");
+    layerEditButtons_ = {add,edit,remove,up,down};
     up->setToolTip("Move toward the surface");
     down->setToolTip("Move toward the substrate");
     connect(layerList_,&QListWidget::currentRowChanged,stack_,&StackView::select);
@@ -981,7 +1037,7 @@ QWidget *Window::buildSample() {
         auto *copy=menu.addAction("Copy Layer");
         auto *paste=menu.addAction("Paste Layer");
         copy->setEnabled(row>=0);
-        paste->setEnabled(copiedLayer_.has_value());
+        paste->setEnabled(!running_ && copiedLayer_.has_value());
         const auto *action=menu.exec(layerList_->viewport()->mapToGlobal(position));
         if (!action)
             return;
@@ -1068,6 +1124,8 @@ void Window::refreshDepthProfile(const std::vector<ibeamcore::Layer> &layers) {
 }
 
 void Window::editLayer(int mode) {
+    if (running_)
+        return;
     auto layers=readLayers(project_.section({"sample"}));
     int row=layerList_->currentRow();
     const int size=static_cast<int>(layers.size());
@@ -2624,8 +2682,19 @@ bool Window::smokeTest() {
     auto *manage=findChild<QPushButton *>("manageCrossSections");
     auto *screen=catalogDialog_->findChild<QComboBox *>("rutherfordScreening");
     auto *saveSettings=catalogDialog_->findChild<QPushButton *>("saveCrossSectionSettings");
-    if (!manage || !screen || !saveSettings)
+    auto *weighting=findChild<QComboBox *>("crossSectionWeighting");
+    const auto *stragglingGroup=weighting ? qobject_cast<QGroupBox *>(weighting->parentWidget()) : nullptr;
+    if (!manage || !screen || !saveSettings || !stragglingGroup || stragglingGroup->title()!="Straggling" ||
+        catalogDialog_->findChild<QComboBox *>("crossSectionWeighting")) {
+        qWarning() << "Cross-section weighting is missing from the Straggling group";
         return false;
+    }
+    const int initialWeighting=weighting->currentIndex();
+    weighting->setCurrentIndex(weighting->findData(QStringLiteral("gaussian_lookup")));
+    if (project_.section({"calculation","cross_section"})["weighting"].value_or(std::string{})!="gaussian_lookup") {
+        qWarning() << "Cross-section weighting did not update the project";
+        return false;
+    }
     const auto committed=project_.section({"calculation","cross_section"});
     const auto savedPath=project_.file;
     const auto revision=revision_;
@@ -2643,8 +2712,10 @@ bool Window::smokeTest() {
     });
     manage->click();
     if (project_.section({"calculation","cross_section"})["rutherford_screening"].value_or("")!=newScreening ||
+        project_.section({"calculation","cross_section"})["weighting"].value_or(std::string{})!="gaussian_lookup" ||
         project_.file!=savedPath || revision_!=revision+1 || !dirty_)
         return false;
+    weighting->setCurrentIndex(initialWeighting);
     if (!smokeFit(localPath(directory.filePath("fitting.isim"))))
         return false;
     const auto measuredPath=directory.filePath("experimental.dat");

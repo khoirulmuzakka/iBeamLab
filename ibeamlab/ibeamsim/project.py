@@ -282,12 +282,13 @@ _OTHER_CALCULATION_TABLES = {
                           "electronic_file": _text, "srim_folder": _text, "nuclear_model": _choices("none", "tabulated")}),
     "straggling": _section({"model": _choices("none", "bohr", "chu", "chu_yang"),
                             "nuclear_model": _choices("none", "bohr"),
-                            "distribution": _choices("gaussian")}),
+                            "distribution": _choices("gaussian", "asymmetric_gaussian")}),
     "scattering": _section({_SMALL_ANGLE_MODEL_KEY: _small_angle_model, "dual": _disabled}),
     "detector_response": _section({"evaluation": _choices("lookup", "analytic")}),
     "pileup": _section({"model": _choices("none", "pair_sum"), "resolving_time_s": _number}),
     "cross_section": _section({
         "default_elastic": _choices("rutherford"), "include_elastic": _boolean, "r33_folder": _text,
+        "weighting": _choices("fast", "gaussian_analytic", "gaussian_lookup"),
         "rutherford_screening": _choices("none", "lecuyer", "andersen", "universal"),
         "elements": _cross_elements, "natural_targets": _unsupported,
     }),
@@ -717,6 +718,7 @@ def _build_project(path, document, batch_workers):
     settings.stopping.nuclear = getattr(n.NuclearStoppingModel, stopping.get("nuclear_model", "none"))
     settings.straggling.model = getattr(n.StragglingModel, straggling.get("model", "none"))
     settings.straggling.nuclearModel = getattr(n.NuclearStragglingModel, straggling.get("nuclear_model", "none"))
+    settings.straggling.distribution = getattr(n.StragglingDistribution, straggling.get("distribution", "gaussian"))
     scattering = calculation.get("scattering", {})
     model = scattering.get(_SMALL_ANGLE_MODEL_KEY, "None")
     if model != "None" and not use_srim and settings.stopping.electronic is None:
@@ -749,6 +751,7 @@ def _build_project(path, document, batch_workers):
     settings.crossSection.rutherfordScreening = getattr(
         n.RutherfordScreening, cross_section.get("rutherford_screening", "none"))
     settings.crossSection.includeElastic = cross_section.get("include_elastic", True)
+    settings.crossSection.weighting = getattr(n.CrossSectionWeighting, cross_section.get("weighting", "fast"))
     if product == "target_recoil" and "elements" in cross_section:
         _discard("calculation.cross_section.elements", "R33 tables in .isim describe detected ejectiles")
         del cross_section["elements"]
@@ -840,7 +843,8 @@ def dump_project(project, path):
     stopping["nuclear_model"] = settings.stopping.nuclear.name
     cross = deepcopy(original.get("cross_section", {}))
     cross.update(rutherford_screening=settings.crossSection.rutherfordScreening.name,
-                 include_elastic=settings.crossSection.includeElastic)
+                 include_elastic=settings.crossSection.includeElastic,
+                 weighting=settings.crossSection.weighting.name)
     for section, key in ((stopping, "electronic_file"), (stopping, "srim_folder"), (cross, "r33_folder")):
         if key in section or (key == "r33_folder" and cross.get("elements")):
             asset = (project._source.parent / section.get(key, ".")).resolve()

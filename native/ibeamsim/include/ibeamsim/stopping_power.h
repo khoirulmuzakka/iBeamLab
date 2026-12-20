@@ -18,7 +18,9 @@ struct StoppingPower {
 /** @brief Electronic and nuclear stopping for an ion in a specified material.
  *
  * Providers must support concurrent read-only evaluation. The simulator controls
- * which terms contribute to transport.
+ * which terms contribute to transport. For a fixed ion and energy, the
+ * result may depend on composition and porosity. Layer thickness and
+ * surface roughness affect the traversal geometry outside this provider.
  */
 class IBEAMLAB_API StoppingPowerProvider {
 public:

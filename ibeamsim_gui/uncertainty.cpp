@@ -343,8 +343,7 @@ void Window::startUncertainty() {
         startFitAction_->setEnabled(false);
         uncertaintyAction_->setEnabled(false);
         stopFitAction_->setEnabled(true);
-        settings_->setEnabled(false);
-        layerList_->parentWidget()->setEnabled(false);
+        lockAnalysisEditors(true);
         plotWarnings_->hide();
         plotStatus_->setToolTip({});
         plotStatus_->setText("Preparing uncertainty analysis…");
@@ -430,8 +429,7 @@ void Window::finishUncertainty() {
         return;
     uncertaintyTimer_->stop();
     running_=false;
-    settings_->setEnabled(true);
-    layerList_->parentWidget()->setEnabled(true);
+    lockAnalysisEditors(false);
     simulateAction_->setEnabled(true);
     startFitAction_->setEnabled(true);
     uncertaintyAction_->setEnabled(true);

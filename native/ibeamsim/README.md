@@ -44,11 +44,14 @@ ibeamsim_batch_benchmark physics_data/stopping bohr adaptive 10 120 adaptive-cou
 ibeamsim_batch_benchmark physics_data/stopping bohr fixed 10 120 fixed-counts.bin
 ```
 
-The benchmark accepts `none` for straggling-free spectra and `fixed`
-for direct outgoing transport. It reports the channel
-count range and writes native float64 counts in candidate order. To use a
-fixed channel count, pass the parallel batch count and then the channel count
-as the final two arguments.
+The benchmark accepts `none`, `bohr`, `chu`, and `chu_yang`. It reports
+the channel count range and writes native float64 counts in candidate order.
+The optional arguments after the output path set the number of parallel
+batches, channel count, energy step in keV (or `default`), workload
+(`nmc`, `thin`, `substrate`, or `repeated`), and number of batches
+per engine. An explicit fixed step applies to both transport settings.
+The [refactor benchmark](REFACTOR_BENCHMARK.md) records the before-and-after
+throughput and the comparison with fine-step spectra.
 
 The engine sizes each measurement from the highest detector response energy
 and its calibration when `CalculationSettings::channels` is zero. Set a
@@ -145,10 +148,24 @@ Omitted transport keys inherit the native defaults.
   spread and cross-section features. Both fixed and adaptive steps render
   each brick across its transported face interval. Cutoff crossings integrate
   the visible fraction.
-- Adaptive outgoing transport uses range integrals where supported. The
-  range grid uses up to 128 keV nominal spacing, or one quarter of that
-  spacing when propagating straggling. Fixed outgoing transport integrates
-  directly with the specified nominal energy-loss step.
+- Incoming and outgoing transport share cumulative integrals of
+  `1 / S(E)` and `G(E) / S(E)^3`, where `S` is stopping power and
+  `G` is the local variance production rate. For a homogeneous segment,
+  range decreases by the path areal density and `V / S(E)^2 + J(E)`
+  stays constant. At a material interface, the engine carries physical
+  energy and variance into the next material.
+- The incident step selects the brick's rear energy. The range difference
+  gives its path length. A layer boundary instead fixes the path length
+  and the engine inverts the range table for the rear energy.
+- The integral grid spacing is limited by both configured step values
+  and capped at 8 keV without variance or 4 keV with variance.
+  Incoming, outgoing, recoil, and foil paths can reuse the same material
+  table within a worker. For example, thickness-only changes in a fit
+  reuse the table as long as it covers the requested energy. With small-angle
+  scattering disabled, adjacent layers of the same material can also share a
+  single outgoing range translation. Direct
+  stepping remains available when the integral grid cannot be built.
+
 - Select `stopping.electronic_model = "srim"` and set `stopping.srim_folder`
   to the SRIM installation folder on Windows. Project setup generates stopping
   cross sections for required ions and elemental targets, including the foil,
@@ -158,9 +175,11 @@ Omitted transport keys inherit the native defaults.
 - File-based stopping can also use `elemental_table`, and `none` disables stopping.
   `nuclear_model = "tabulated"` includes nuclear stopping from the provider.
   Native callers can supply other stopping providers through the API.
-- Straggling supports `none`, `bohr`, `chu`, and `chu_yang` with a Gaussian
-  electronic energy-loss distribution. Set `straggling.nuclear_model = "bohr"`
-  to add Bohr nuclear energy-loss variance before Gaussian rendering.
+- Straggling supports `none`, `bohr`, `chu`, and `chu_yang`. The default
+  `straggling.distribution = "gaussian"` can be changed to
+  `"asymmetric_gaussian"` to carry the electronic third moment and render
+  a two-piece normal. Set `straggling.nuclear_model = "bohr"`
+  to add Bohr nuclear energy-loss variance.
   The nuclear term uses the layer's isotope fractions and the moving ion's mass
   on each path. The default `none` matches the current SIMNRA convention of
   omitting the non-Gaussian nuclear tail. See
@@ -180,9 +199,48 @@ Omitted transport keys inherit the native defaults.
   L’Ecuyer uses Andersen for recoil detection. Universal evaluates the
   classical scattering integral for the ZBL potential at all energies.
   See [SIMNRA User's Guide, section 4.3.2](https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf#page=97).
-- Universal nuclear stopping, asymmetric Gaussian straggling, and dual
+- Universal nuclear stopping and dual
   scattering are unsupported. The project reader warns and uses defaults
   when it discards these settings.
+
+The asymmetric option uses the two-piece normal in section 4.10 of the
+SIMNRA guide. Its electronic source uses the nonrelativistic free-electron
+Coulomb third moment, with the selected Bohr, Chu, or Chu–Yang model still
+supplying the electronic variance. Detector resolution, porosity, nuclear
+straggling, and small-angle scattering contribute variance symmetrically in
+this implementation. With asymmetric straggling selected, both accurate
+cross-section weighting options integrate the two halves directly. The
+Gaussian lookup cache represents only symmetric incident distributions.
+
+### Cross-section weighting
+
+Choose **Gaussian Analytic** or **Gaussian Lookup** under **Calculation → Straggling**,
+or set `calculation.cross_section.weighting` to `"gaussian_analytic"` or
+`"gaussian_lookup"`. `"fast"` is the default.
+Gaussian weighting evaluates the reaction probability and the
+conditional incident energy and variance using the local beam-energy
+distribution. It splits integration at R33 selection boundaries, tabulated
+knots, and kinematic thresholds. Absolute linear segments use Gaussian
+moment integrals, while nonlinear conversions, including Rutherford ratios,
+use numerical quadrature. Screened Rutherford uses the same universal
+screening lookup as deterministic brick averaging.
+
+The calculation uses the physical incident-energy support within eight
+standard deviations. A monoenergetic beam is bounded above by its original
+energy. Selected reaction moments are propagated only along the detected
+particle's path. The current detector approximation transports the
+conditional mean and variance with local kinematic derivatives and
+represents each resolved depth interval with a Gaussian response. Strongly
+multimodal reaction-energy distributions and acceptance at the outgoing
+cutoff remain approximations.
+
+Gaussian Lookup lazily builds cells in incident mean energy and standard
+deviation for each reaction branch, detector angle, and active cross-section
+provider. It interpolates the cross-section integral and raw first and second
+moments before reconstructing the conditional mean and variance. Cells are
+checked against analytic weighting at their centers. Cells crossing a physical
+energy limit or failing the accuracy check use analytic weighting. Each worker
+keeps its own bounded cache, which can be reused by subsequent fit candidates.
 
 To run a project directly from Python, pass its path to
 `ibeamlab.ibeamsim.load_project("isim/template.isim")` and call

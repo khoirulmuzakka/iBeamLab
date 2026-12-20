@@ -856,8 +856,7 @@ void Window::startFit() {
         startFitAction_->setEnabled(false);
         uncertaintyAction_->setEnabled(false);
         stopFitAction_->setEnabled(true);
-        settings_->setEnabled(false);
-        layerList_->parentWidget()->setEnabled(false);
+        lockAnalysisEditors(true);
         plotWarnings_->hide();
         simulationWarnings_.clear();
         std::erase_if(curves_,[](const auto &entry){return entry.first.ends_with("-Contribution");});
@@ -1035,8 +1034,7 @@ void Window::updateFit() {
         fitTimer_->stop();
         fitState_.reset();
         running_=false;
-        settings_->setEnabled(true);
-        layerList_->parentWidget()->setEnabled(true);
+        lockAnalysisEditors(false);
         startFitAction_->setEnabled(true);
         uncertaintyAction_->setEnabled(true);
         simulateAction_->setEnabled(true);
@@ -1090,6 +1088,13 @@ bool Window::smokeFit(const fs::path &destination) {
     if (freeParameters_->text()!="Free parameters: 1" || !elements_->isChecked())
         return false;
     startFit();
+    if (!running_ || !settings_->isEnabled() || !layerList_->isEnabled() ||
+        fitOptimizer_->isEnabled() || fitParameters_->viewport()->isEnabled() ||
+        layerEditButtons_.front()->isEnabled())
+        return false;
+    const int originalTab=settings_->currentIndex();
+    settings_->setCurrentWidget(settings_->widget(settings_->count()-1));
+    settings_->setCurrentIndex(originalTab);
     QEventLoop loop;
     QTimer watchdog;
     watchdog.setSingleShot(true);

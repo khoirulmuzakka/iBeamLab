@@ -24,7 +24,7 @@ enum class GaussianEvaluation { lookup, analytic };
 struct StepSettings {
     StepMode mode = StepMode::adaptive;
     double adaptiveMaxEnergyLossKeV = 12; ///< Nominal energy-loss cap in adaptive mode.
-    double fixedEnergyLossKeV = 2; ///< Nominal direct energy-loss step in fixed mode.
+    double fixedEnergyLossKeV = 2; ///< Fixed-mode energy loss per brick or transport grid step.
 
     double energy_loss_kev() const {
         return mode == StepMode::adaptive ? adaptiveMaxEnergyLossKeV : fixedEnergyLossKeV;
@@ -64,10 +64,13 @@ struct PileupSettings {
     std::optional<double> resolvingTimeS; ///< Empty disables pair-sum pileup.
 };
 
+enum class CrossSectionWeighting { fast, gaussian_analytic, gaussian_lookup };
+
 struct CrossSectionSettings {
     std::shared_ptr<const DifferentialCrossSection> provider; ///< Empty selects Rutherford.
     RutherfordScreening rutherfordScreening = RutherfordScreening::none;
     bool includeElastic = true;
+    CrossSectionWeighting weighting = CrossSectionWeighting::fast;
 };
 
 /** @brief Physics and detector-response overrides for one measurement. */
@@ -162,8 +165,7 @@ private:
     void simulate_candidate(const ibeamcore::Experiment &, ibeamcore::simulation::Result &,
                             bool saveElemental, bool advisoryDiagnostics);
     void simulate_flat_candidate(const ibeamcore::Experiment &, ibeamcore::simulation::Result &,
-                                 bool saveElemental, bool porous, bool deferPileup,
-                                 bool reuseThicknessRanges = false);
+                                 bool saveElemental, bool porous, bool deferPileup);
     CalculationSettings settings_;
     std::size_t batchWorkers_;
     std::shared_ptr<BatchExecutor> executor_;

@@ -6,6 +6,7 @@
 #include <QFutureWatcher>
 #include <QElapsedTimer>
 #include <QMainWindow>
+#include <QPointer>
 #include <atomic>
 #include <memory>
 #include <optional>
@@ -39,6 +40,7 @@ protected:
     void closeEvent(QCloseEvent *) override;
 private:
     void buildUi();
+    void lockAnalysisEditors(bool locked);
     QWidget *buildSettings(bool calculation);
     QWidget *buildSample();
     QWidget *buildPlot();
@@ -119,6 +121,8 @@ private:
     bool dirty_ = false, running_ = false;
 
     QListWidget *layerList_ = nullptr;
+    QList<QPushButton *> layerEditButtons_;
+    QList<QPointer<QWidget>> analysisLockedEditors_;
     StackView *stack_ = nullptr;
     SpectrumView *plot_ = nullptr;
     SpectrumView *depthProfile_ = nullptr;
