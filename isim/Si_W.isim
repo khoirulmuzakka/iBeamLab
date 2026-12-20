@@ -1,0 +1,88 @@
+format = 'ibeamsim.project'
+format_version = 2
+
+[calculation]
+detected_product = 'scattered_projectile'
+
+    [calculation.cross_section]
+    default_elastic = 'rutherford'
+    include_elastic = true
+    r33_folder = '../physics_data/cross_sections'
+    rutherford_screening = 'andersen'
+
+    [calculation.detector_response]
+    evaluation = 'lookup'
+
+    [calculation.pileup]
+    model = 'none'
+
+    [calculation.scattering]
+    dual = false
+    multiple_scattering_small_angle_model = 'None'
+
+    [calculation.stopping]
+    electronic_model = 'ziegler_biersack'
+    nuclear_model = 'tabulated'
+
+    [calculation.straggling]
+    distribution = 'gaussian'
+    model = 'chu'
+    nuclear_model = 'bohr'
+
+    [calculation.transport]
+    cutoff_kev = 10.0
+
+        [calculation.transport.incident]
+        adaptive_max_energy_loss_kev = 12.0
+        fixed_energy_loss_kev = 2.0
+        mode = 'adaptive'
+
+        [calculation.transport.outgoing]
+        adaptive_max_energy_loss_kev = 32.0
+        fixed_energy_loss_kev = 2.0
+        mode = 'adaptive'
+
+[[sample.layers]]
+areal_thickness = 950.0
+
+    [sample.layers.composition]
+    Si = 0.9
+    W = 0.1
+
+[[sample.layers]]
+areal_thickness = 880.0
+
+    [sample.layers.composition]
+    O = 0.6363636363636362
+    Si = 0.36363636363636365
+
+[[sample.layers]]
+areal_thickness = 30000.0
+
+    [sample.layers.composition]
+    Si = 1.0
+
+[setup.acquisition]
+live_time_s = 40.0
+particles_sr = 1e+12
+real_time_s = 60.0
+
+[setup.beam]
+energy_kev = 1700.0
+energy_spread_fwhm_kev = 0.0
+particle = '4He'
+
+[setup.detector]
+resolution_fwhm_kev = 15.0
+solid_angle_sr = 0.002
+
+    [setup.detector.calibration]
+    convention = 'channel_centers'
+    linear_kev_per_channel = 3.0
+    offset_kev = 0.0
+    quadratic_kev_per_channel2 = 0.0
+
+[setup.geometry]
+exit_angle_deg = 30.0
+incidence_angle_deg = 0.0
+scattering_angle_deg = 150.0

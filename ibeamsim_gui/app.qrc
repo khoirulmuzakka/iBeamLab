@@ -1,0 +1,5 @@
+﻿<RCC>
+  <qresource prefix="/ibeamsim">
+    <file alias="app-icon.ico">ibeamsim.ico</file>
+  </qresource>
+</RCC>

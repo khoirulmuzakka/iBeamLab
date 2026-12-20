@@ -47,6 +47,17 @@ int main() {
         check(best.prediction.spectra[0].counts == problem().data.spectra[0].counts,
               "best prediction");
         check(best.evaluations == 4 && best.invalid == 1, "evaluation counters");
+        check(objective.progress().spectra == 3, "spectrum counter excludes rejected candidates");
+        auto mixed = problem();
+        using ibeamfit::Loss;
+        mixed.selections = {{"RBS", 1., {{0, 1, 2., Loss::Neyman}, {1, 2, .5, Loss::Mse},
+                                          {2, 3, 1., Loss::Poisson}, {3, 4, .25, Loss::Gaussian}}}};
+        ibeamfit::Objective mixedObjective(mixed, std::make_shared<Linear>());
+        const auto mixedExpected = 2. * ibeamfit::loss_value(Loss::Neyman, 150., 100.) +
+            .5 * ibeamfit::loss_value(Loss::Mse, 300., 200.) +
+            ibeamfit::loss_value(Loss::Poisson, 450., 300.) +
+            .25 * ibeamfit::loss_value(Loss::Gaussian, 600., 400.);
+        check(std::abs(mixedObjective.best_result().cost-mixedExpected)<1e-10, "per-region losses and weights");
         auto p = problem();
         p.parameters.clear();
         p.compositions = {{0, {"Si", "O"}, {{.2, .7}, {.3, .8}}, "mix"}};
@@ -61,6 +72,16 @@ int main() {
             ibeamfit::Objective optimize(problem(), std::make_shared<Linear>());
             auto result = ibeamfit::fit(optimize, {400, 16, 42, true});
             check(result.cost < 1e-3 && result.evaluations <= 400, "ARRDE recovery/budget");
+            for (const auto algorithm : ibeamfit::optimizer_algorithms()) {
+                ibeamfit::Options options;
+                options.algorithm = algorithm;
+                options.max_evaluations = 250;
+                options.settings = ibeamfit::optimizer_defaults(algorithm);
+                ibeamfit::Objective candidate(problem(), std::make_shared<Linear>());
+                const auto fitted = ibeamfit::fit(candidate, options);
+                if (!fitted.feasible() || fitted.evaluations <= 1 || fitted.evaluations > options.max_evaluations)
+                    throw std::runtime_error(std::string(algorithm) + " failed the optimizer dispatch/budget check");
+            }
         }
         std::cout << "Native fitting checks passed\n";
         return 0;

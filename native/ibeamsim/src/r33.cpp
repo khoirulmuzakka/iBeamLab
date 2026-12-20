@@ -1,4 +1,5 @@
 #include <ibeamsim/r33.h>
+#include <ibeamcore/isotopes.h>
 
 #include <algorithm>
 #include <cctype>
@@ -47,7 +48,12 @@ Ion reaction_ion(const std::string &name) {
     if (name == "d") return ion("2H");
     if (name == "t") return ion("3H");
     if (name == "a") return ion("4He");
-    return ion(name);
+    if (name == "n" || name == "nn" || name == "1n") return {0,1,1.00866491595};
+    try {
+        return ion(name);
+    } catch (const std::invalid_argument &) {
+        throw std::invalid_argument("unsupported particle '"+name+"' in R33 reaction; a two-body branch requires identified products");
+    }
 }
 
 struct R33Table {
@@ -56,7 +62,51 @@ struct R33Table {
     std::string notation;
     std::vector<CrossSectionPoint> points;
     CrossSectionUnits units;
+    int year = 0;
+    R33DataKind kind = R33DataKind::differential;
+    std::string naturalElement;
 };
+
+const std::regex reactionPattern(
+    R"(^([0-9]*[A-Za-z]+)\s*\(\s*([0-9]*[A-Za-z]+)\s*,\s*([0-9]*[A-Za-z]+)([0-9]*)\s*\)\s*([0-9]*[A-Za-z]+)$)");
+
+std::string target_name(std::string name) {
+    if (name=="p" || name=="H") return "1H";
+    if (name=="d" || name=="D") return "2H";
+    if (name=="t" || name=="T") return "3H";
+    if (name=="a") return "4He";
+    if (name=="nn" || name=="1n") return "n";
+    if (name.starts_with("nat"))
+        return name;
+    if (name.ends_with("nat") && name.size()>3)
+        return "nat"+name.substr(0,name.size()-3);
+    if (!name.empty() && std::isupper(static_cast<unsigned char>(name.front())) &&
+        std::none_of(name.begin(),name.end(),[](unsigned char ch){return std::isdigit(ch);}))
+        return "nat"+name;
+    return name;
+}
+
+std::string particle_name(const std::string &name) {
+    if (name == "1H" || name == "H") return "p";
+    if (name == "2H" || name == "D") return "d";
+    if (name == "3H" || name == "T") return "t";
+    if (name == "4He") return "a";
+    if (name == "1n" || name == "nn") return "n";
+    return name;
+}
+
+int publication_year(const std::map<std::string,std::string> &headers) {
+    static const std::regex yearPattern(R"(\b(18[0-9]{2}|19[0-9]{2}|20[0-9]{2})\b)");
+    static const std::regex citationYear(R"(\(\s*(18[0-9]{2}|19[0-9]{2}|20[0-9]{2})\s*\))");
+    for (const auto key : {"year","publication year","publication date","source","reference","citation"}) {
+        const auto field=headers.find(key);
+        std::smatch match;
+        if (field!=headers.end() && (std::regex_search(field->second,match,citationYear) ||
+                                     std::regex_search(field->second,match,yearPattern)))
+            return std::stoi(match[1].str());
+    }
+    return 0;
+}
 
 constexpr double cosineTolerance = 1e-10;
 
@@ -107,12 +157,19 @@ R33Table read_table(const std::filesystem::path &file) {
         throw std::invalid_argument("unsupported R33 version");
     if (lower(headers["distribution"]) != "energy")
         throw std::invalid_argument("expected an Energy distribution");
-    const auto theta = numbers(headers["theta"]);
-    if (theta.size() != 1)
-        throw std::invalid_argument("expected one laboratory angle in Theta");
     const auto units = lower(headers["units"]);
-    if (!units.empty() && units != "mb" && units != "rr")
-        throw std::invalid_argument("expected differential units mb or rr");
+    bool total=units=="tot" || reaction_key(headers["x4reaction"]).find(",,sig")!=std::string::npos;
+    for (const auto key : {"type","cross section type","cross-section type","quantity"}) {
+        const auto description=lower(headers[key]);
+        if (description.find("total")!=std::string::npos || description.find("integrated")!=std::string::npos)
+            total=true;
+    }
+    if ((!units.empty() && units!="mb" && units!="mb/sr" && units!="rr" && units!="tot") ||
+        (total && (units=="mb/sr" || units=="rr")))
+        throw std::invalid_argument("unsupported or inconsistent cross-section units");
+    const auto theta = numbers(headers["theta"]);
+    if (!total && theta.size()!=1)
+        throw std::invalid_argument("expected one laboratory angle in Theta for differential data");
     const auto energyFactors = numbers(headers["enfactors"]);
     const auto sigmaFactors = numbers(headers["sigfactors"]);
     if ((!energyFactors.empty() && (energyFactors.front() != 1 ||
@@ -122,19 +179,30 @@ R33Table read_table(const std::filesystem::path &file) {
 
     // The target and residual identify individual isotopes. A numeric
     // suffix on the ejectile selects one branch with the declared Q-value.
-    static const std::regex reaction(
-        R"(^([0-9]+[A-Za-z]+)\s*\(\s*([0-9]*[A-Za-z]+)\s*,\s*([0-9]*[A-Za-z]+)([0-9]*)\s*\)\s*([0-9]+[A-Za-z]+)$)");
     std::smatch match;
     const auto &notation = headers["reaction"];
-    if (!std::regex_match(notation, match, reaction) || !headers["composition"].empty())
-        throw std::invalid_argument("expected an isotope-specific single-branch two-body reaction");
-    const Ion target = reaction_ion(match[1].str());
+    if (!std::regex_match(notation, match, reactionPattern))
+        throw std::invalid_argument("expected an identified single-branch two-body reaction; inclusive data need branch yields");
+    const auto targetName=target_name(match[1].str()), residualName=target_name(match[5].str());
+    const bool natural=targetName.starts_with("nat");
+    if ((!natural && residualName.starts_with("nat")) ||
+        lower(match[3].str())=="x" || lower(match[5].str())=="x")
+        throw std::invalid_argument("inclusive data need branching fractions and identified two-body products");
+    if (!headers["composition"].empty())
+        throw std::invalid_argument("a custom-composition mixture requires a declared mixture model");
+    const auto element=natural ? targetName.substr(3) : std::string{};
+    const auto abundances=natural ? ibeamcore::natural_isotopes(element) : std::span<const ibeamcore::Isotope>{};
+    if (natural && (abundances.empty() || total || residualName!=targetName))
+        throw std::invalid_argument("natural-target fallback supports identified differential elastic scattering only");
+    const Ion target = natural ? ion(element,abundances.front().massNumber) : reaction_ion(targetName);
     const Ion projectile = reaction_ion(match[2].str());
     const auto qValues = numbers(headers["qvalue"]);
     const Ion ejectile = reaction_ion(match[3].str());
-    const Ion residual = reaction_ion(match[5].str());
+    const Ion residual = natural ? target : reaction_ion(residualName);
     const ReactionChannel channel{projectile, target, ejectile, residual,
                                   qValues.empty() ? 0 : qValues.front()};
+    if (natural && !channel.elastic())
+        throw std::invalid_argument("natural-target nonelastic spectra need isotope-resolved branches and yields");
     if ((!channel.elastic() && qValues.empty()) ||
         (!qValues.empty() && std::any_of(qValues.begin() + 1, qValues.end(),
                                          [](double q) { return q != 0; })))
@@ -151,19 +219,53 @@ R33Table read_table(const std::filesystem::path &file) {
             double(target.atomicNumber), double(ejectile.atomicNumber), double(residual.atomicNumber)})
         throw std::invalid_argument("Zeds disagree with Reaction");
     if (!masses.empty() && (masses.size() != 4 || std::round(masses[0]) != projectile.massNumber ||
-        std::round(masses[1]) != target.massNumber || std::round(masses[2]) != ejectile.massNumber ||
-        std::round(masses[3]) != residual.massNumber))
+        (!natural && std::round(masses[1]) != target.massNumber) || std::round(masses[2]) != ejectile.massNumber ||
+        (!natural && std::round(masses[3]) != residual.massNumber)))
         throw std::invalid_argument("Masses disagree with Reaction");
 
-    return {channel, theta.front(), notation, std::move(points),
-            units == "rr" ? CrossSectionUnits::rutherford_ratio : CrossSectionUnits::mb_per_sr};
+    return {channel, total ? 0. : theta.front(), notation, std::move(points),
+            total ? CrossSectionUnits::total_isotropic_cm :
+                units == "rr" ? CrossSectionUnits::rutherford_ratio : CrossSectionUnits::mb_per_sr,
+            publication_year(headers), total ? R33DataKind::total :
+                natural ? R33DataKind::natural_elastic : R33DataKind::differential, element};
 }
 }
 
-bool R33CrossSection::Entry::matches(const ReactionChannel &reaction, DetectedProduct detected,
+std::string canonical_r33_reaction(std::string_view reaction) {
+    auto text = std::string(reaction);
+    std::erase_if(text, [](unsigned char ch) { return std::isspace(ch); });
+    std::smatch match;
+    if (!std::regex_match(text,match,reactionPattern))
+        throw std::invalid_argument("Invalid isotope-specific reaction notation: "+text);
+    const auto incoming=particle_name(match[2].str()), outgoing=particle_name(match[3].str());
+    auto branch=match[4].str();
+    const auto target=target_name(match[1].str()), residual=target_name(match[5].str());
+    if (incoming==outgoing && target==residual && branch=="0")
+        branch.clear();
+    return target+"("+incoming+","+outgoing+branch+")"+residual;
+}
+
+R33Metadata inspect_r33(const std::filesystem::path &file) {
+    auto table = read_table(file);
+    const auto minimum = table.points.front().energyKeV;
+    const auto maximum = table.points.back().energyKeV;
+    (void)LabCrossSectionTable(table.channel, DetectedProduct::first, table.angle,
+                              std::move(table.points), file.generic_string(), table.units);
+    return {table.channel, canonical_r33_reaction(table.notation), table.angle, minimum, maximum,
+            table.year,table.kind,std::move(table.naturalElement)};
+}
+
+bool R33CrossSection::Entry::matches(const ReactionChannel &candidate, DetectedProduct detected,
                                      double labCosine) const {
-    return detected == DetectedProduct::first && channel == reaction &&
-           std::abs(cosine - labCosine) <= cosineTolerance;
+    return detected == DetectedProduct::first &&
+        (kind==R33DataKind::natural_elastic ? candidate.elastic() && channel.projectile==candidate.projectile &&
+            channel.target.atomicNumber==candidate.target.atomicNumber : channel==candidate) &&
+        (kind==R33DataKind::total || std::abs(cosine-labCosine)<=cosineTolerance);
+}
+
+std::string R33CrossSection::Entry::description() const {
+    return reaction+" ["+std::to_string(minimumKeV)+", "+std::to_string(maximumKeV)+
+        "] keV in "+source;
 }
 
 R33CrossSection::R33CrossSection(const std::vector<std::filesystem::path> &files)
@@ -192,11 +294,14 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
                 throw std::invalid_argument("default_rbs requires an elastic channel, lab angle and both energy bounds");
             auto loaded = rutherford
                 ? R33Table{{*selection.projectile, *selection.target, *selection.projectile, *selection.target},
-                           *selection.labAngleDegrees, {}, {}, CrossSectionUnits::mb_per_sr}
+                           *selection.labAngleDegrees, selection.reaction, {}, CrossSectionUnits::mb_per_sr}
                 : read_table(file);
+            if (loaded.kind==R33DataKind::total && !selection.assumeIsotropicCM)
+                throw std::invalid_argument("angle-integrated data require explicit opt-in to isotropic CM conversion");
             if (!rutherford) {
-                const auto key = reaction_key(loaded.notation);
-                if (!selection.reaction.empty() && reaction_key(selection.reaction) != key)
+                const auto canonical=canonical_r33_reaction(loaded.notation);
+                const auto key = selection.reaction.empty() ? reaction_key(loaded.notation) : canonical;
+                if (!selection.reaction.empty() && canonical_r33_reaction(selection.reaction) != canonical)
                     throw std::invalid_argument("Reaction header does not match the project channel name");
                 // A named branch has one kinematics definition even when sources round Q differently.
                 const auto [channel, inserted] = namedChannels.try_emplace(key, loaded.channel);
@@ -204,16 +309,21 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
                     loaded.channel.qKeV = channel->second.qKeV;
             }
             if ((selection.projectile && loaded.channel.projectile != *selection.projectile) ||
-                (selection.target && loaded.channel.target != *selection.target) ||
+                (selection.target && (loaded.kind==R33DataKind::natural_elastic
+                    ? loaded.channel.target.atomicNumber!=selection.target->atomicNumber
+                    : loaded.channel.target!=*selection.target)) ||
                 (selection.elastic && loaded.channel.elastic() != *selection.elastic))
                 throw std::invalid_argument("reaction does not match the project selection");
-            const double cosine = std::cos(loaded.angle * std::numbers::pi / 180);
-            if (!(loaded.angle >= 0 && loaded.angle <= 180) ||
-                (selection.labAngleDegrees &&
-                 (!(*selection.labAngleDegrees >= 0 && *selection.labAngleDegrees <= 180) ||
-                  std::abs(cosine - std::cos(*selection.labAngleDegrees * std::numbers::pi / 180)) >
-                      cosineTolerance)))
-                throw std::invalid_argument("laboratory angle does not match the project setup");
+            const auto angle=selection.useDetectorAngle && loaded.kind!=R33DataKind::total
+                ? selection.labAngleDegrees.value_or(loaded.angle) : loaded.angle;
+            const double cosine = std::cos(angle * std::numbers::pi / 180);
+            if (selection.labAngleDegrees && !(*selection.labAngleDegrees>=0. && *selection.labAngleDegrees<=180.))
+                throw std::invalid_argument("detector laboratory angle must be between 0 and 180 degrees");
+            if (!(loaded.angle >= 0 && loaded.angle <= 180 && angle >= 0 && angle <= 180) ||
+                (loaded.kind!=R33DataKind::total && selection.labAngleDegrees &&
+                 std::abs(cosine-std::cos(*selection.labAngleDegrees*std::numbers::pi/180))>cosineTolerance))
+                throw std::invalid_argument("source laboratory angle "+std::to_string(loaded.angle)+
+                    "° differs from the detector angle; select explicit angle reuse to proceed");
             const double fileMin = rutherford ? *selection.minimumKeV : loaded.points.front().energyKeV;
             const double fileMax = rutherford ? *selection.maximumKeV : loaded.points.back().energyKeV;
             const auto lower = selection.minimumKeV.value_or(fileMin);
@@ -225,15 +335,51 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
             if (minimum >= maximum)
                 throw std::invalid_argument("selected energy interval does not intersect the file's coverage");
             for (const auto &entry : tables_) {
-                if (entry.channel == loaded.channel &&
-                    std::abs(entry.cosine - cosine) <= 2 * cosineTolerance &&
+                const bool natural=entry.kind==R33DataKind::natural_elastic;
+                const bool sameTarget=natural
+                    ? loaded.kind==R33DataKind::natural_elastic && entry.naturalElement==loaded.naturalElement &&
+                        entry.channel.projectile==loaded.channel.projectile
+                    : loaded.kind!=R33DataKind::natural_elastic && entry.channel==loaded.channel;
+                if (sameTarget &&
+                    (entry.kind==R33DataKind::total || loaded.kind==R33DataKind::total ||
+                        std::abs(entry.cosine - cosine) <= 2 * cosineTolerance) &&
                     std::max(entry.selectedMinimumKeV, lower) < std::min(entry.selectedMaximumKeV, upper))
-                    throw std::invalid_argument("overlapping incoming-energy ranges with " +
-                        (entry.table ? entry.table->provenance() : std::string("default_rbs")));
+                    throw std::invalid_argument("overlapping incoming-energy ranges for "+loaded.notation+
+                        " ["+std::to_string(lower)+", "+std::to_string(upper)+"] keV with "+entry.description());
             }
-            Entry entry{loaded.channel, cosine, minimum, maximum, lower, upper, std::nullopt};
+            Entry entry{};
+            entry.channel=loaded.channel;
+            entry.cosine=cosine;
+            entry.minimumKeV=minimum;
+            entry.maximumKeV=maximum;
+            entry.selectedMinimumKeV=lower;
+            entry.selectedMaximumKeV=upper;
+            entry.kind=loaded.kind;
+            entry.units=loaded.units;
+            entry.reaction=loaded.notation;
+            entry.source=file.generic_string();
+            entry.sourceAngle=loaded.angle;
+            hasApproximations_ |= loaded.kind!=R33DataKind::differential ||
+                (!rutherford && std::abs(std::cos(loaded.angle*std::numbers::pi/180.)-cosine)>cosineTolerance);
+            entry.naturalElement=std::move(loaded.naturalElement);
+            if (entry.kind==R33DataKind::natural_elastic && entry.units==CrossSectionUnits::mb_per_sr) {
+                constexpr auto detected=DetectedProduct::first;
+                const auto projectile=entry.channel.projectile;
+                for (const auto &isotope:ibeamcore::natural_isotopes(entry.naturalElement)) {
+                    if (isotope.fraction<=0.)
+                        continue;
+                    const auto target=ion(entry.naturalElement,isotope.massNumber);
+                    const ReactionChannel channel{projectile,target,projectile,target};
+                    const auto solutions=two_body(channel,detected,1.,cosine);
+                    for (const auto &solution:solutions)
+                        entry.naturalRutherfordAtOne+=isotope.fraction*RutherfordCrossSection{}.mb_per_sr(
+                            {channel,detected,1.,cosine,solution,solutions.size});
+                }
+                if (!(entry.naturalRutherfordAtOne>0.) || !std::isfinite(entry.naturalRutherfordAtOne))
+                    throw std::invalid_argument("natural-target table has no finite Rutherford normalization at the applied angle");
+            }
             if (!rutherford)
-                entry.table.emplace(loaded.channel, DetectedProduct::first, loaded.angle,
+                entry.table.emplace(loaded.channel, DetectedProduct::first, angle,
                                     std::move(loaded.points), file.generic_string(), loaded.units);
             tables_.push_back(std::move(entry));
         } catch (const std::exception &error) {
@@ -243,43 +389,190 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
     std::sort(tables_.begin(), tables_.end(), [](const Entry &a, const Entry &b) {
         return a.minimumKeV > b.minimumKeV;
     });
+    for (std::size_t i = 0; i < tables_.size(); ++i) {
+        const auto &channel = tables_[i].channel;
+        if (tables_[i].kind==R33DataKind::natural_elastic) {
+            natural_[entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.})].push_back(i);
+            continue;
+        }
+        channels_[channel_key(channel)].push_back(i);
+        if (!channel.elastic())
+            entrances_[entrance_key(channel.projectile, channel.target)].push_back(i);
+    }
+}
+
+R33CrossSection::EntranceKey R33CrossSection::entrance_key(Ion projectile, Ion target) {
+    return {projectile.atomicNumber, projectile.massNumber, target.atomicNumber, target.massNumber};
+}
+
+R33CrossSection::ChannelKey R33CrossSection::channel_key(const ReactionChannel &channel) {
+    return {entrance_key(channel.projectile, channel.target),
+            entrance_key(channel.first, channel.second), channel.qKeV};
 }
 
 double R33CrossSection::mb_per_sr(const CrossSectionQuery &query) const {
+    return mean_mb_per_sr(query, query.energyKeV, query.energyKeV);
+}
+
+double R33CrossSection::mean_mb_per_sr(const CrossSectionQuery &query, double lo, double hi) const {
+    const auto rutherford = [&] { return RutherfordCrossSection{}.mean_mb_per_sr(query, lo, hi); };
     bool explicitRutherford = false;
-    for (const auto &entry : tables_) {
+    const auto channel = channels_.find(channel_key(query.channel));
+    bool coveredRutherford=false;
+    if (channel!=channels_.end()) for (const auto i : channel->second) {
+        const auto &entry = tables_[i];
         if (!entry.matches(query.channel, query.detected, query.labCosine))
             continue;
-        if (query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV)
-            return entry.table ? entry.table->mb_per_sr(query) : RutherfordCrossSection{}.mb_per_sr(query);
+        if (query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV) {
+            if (entry.table)
+                return entry.table->mean_mb_per_sr(query,lo,hi);
+            coveredRutherford=true;
+        }
         explicitRutherford |= !entry.table;
     }
-    return query.channel.elastic() && !explicitRutherford ? RutherfordCrossSection{}.mb_per_sr(query) : 0.;
+    if (!query.channel.elastic())
+        return 0.;
+    const auto natural=natural_.find(entrance_key(query.channel.projectile,{query.channel.target.atomicNumber,0,0.}));
+    if (natural!=natural_.end()) for (const auto i:natural->second) {
+        const auto &entry=tables_[i];
+        if (!entry.matches(query.channel,query.detected,query.labCosine) ||
+            query.energyKeV<entry.minimumKeV || query.energyKeV>entry.maximumKeV)
+            continue;
+        const auto value=entry.table->tabulated_value(query.energyKeV);
+        auto normalization=query;
+        normalization.screening=RutherfordScreening::none;
+        const auto isotopeYield=RutherfordCrossSection{}.mb_per_sr(normalization);
+        if (entry.units==CrossSectionUnits::rutherford_ratio)
+            return isotopeYield*value;
+        // Bare elastic Rutherford depends on energy as E^-2 at fixed lab angle.
+        return value*(isotopeYield*query.energyKeV*query.energyKeV/entry.naturalRutherfordAtOne);
+    }
+    return coveredRutherford || !explicitRutherford ? rutherford() : 0.;
 }
 
 void R33CrossSection::append_reactions(Ion projectile, Ion target, DetectedProduct detected,
                                       double cosine, std::vector<ReactionChannel> &channels) const {
-    for (const auto &entry : tables_)
-        if (!entry.channel.elastic() && entry.channel.projectile == projectile &&
-            entry.channel.target == target && entry.matches(entry.channel, detected, cosine) &&
+    const auto entrance = entrances_.find(entrance_key(projectile, target));
+    if (entrance == entrances_.end())
+        return;
+    for (const auto i : entrance->second) {
+        const auto &entry = tables_[i];
+        if (entry.channel.projectile == projectile && entry.channel.target == target &&
+            entry.matches(entry.channel, detected, cosine) &&
             std::find(channels.begin(), channels.end(), entry.channel) == channels.end())
             channels.push_back(entry.channel);
+    }
+}
+
+bool R33CrossSection::has_reaction_coverage(Ion projectile,Ion target,DetectedProduct detected,
+                                             double cosine,double lower,double upper) const {
+    const auto entrance=entrances_.find(entrance_key(projectile,target));
+    if (entrance==entrances_.end())
+        return false;
+    return std::any_of(entrance->second.begin(),entrance->second.end(),[&](auto index) {
+        const auto &entry=tables_[index];
+        const auto first=std::max(lower,entry.minimumKeV), last=std::min(upper,entry.maximumKeV);
+        if (!entry.matches(entry.channel,detected,cosine) || first>=last)
+            return false;
+        return two_body(entry.channel,detected,std::nextafter(first,last),cosine).size ||
+            two_body(entry.channel,detected,std::nextafter(last,first),cosine).size;
+    });
+}
+
+void R33CrossSection::append_diagnostics(Ion projectile,const ibeamcore::Species &species,
+    DetectedProduct detected,double cosine,double lower,double upper,std::vector<CrossSectionDiagnostic> &out) const {
+    if (detected!=DetectedProduct::first)
+        return;
+    const auto z=ibeamcore::atomic_number(species.element);
+    const auto naturalAbundances=ibeamcore::natural_isotopes(species.element);
+    const bool enriched=!species.isotopes.empty() && !ibeamcore::same_isotopes(species.isotopes,naturalAbundances);
+    for (const auto &entry:tables_) {
+        if (!entry.table || entry.channel.projectile!=projectile || entry.channel.target.atomicNumber!=z ||
+            !entry.matches(entry.channel,detected,cosine) ||
+            std::max(lower,entry.minimumKeV)>=std::min(upper,entry.maximumKeV))
+            continue;
+        if (entry.kind!=R33DataKind::natural_elastic) {
+            const auto isotopes=ibeamcore::resolved_isotopes(species);
+            if (std::none_of(isotopes.begin(),isotopes.end(),[&](const auto &isotope) {
+                return isotope.massNumber==entry.channel.target.massNumber && isotope.fraction>0.;
+            }))
+                continue;
+        }
+        const auto description=entry.description();
+        if (entry.kind==R33DataKind::total)
+            out.push_back({DiagnosticSeverity::warning,"r33.isotropic_cm",
+                "Assuming an isotropic center-of-mass angular distribution for "+description});
+        else if (std::abs(std::cos(entry.sourceAngle*std::numbers::pi/180.)-cosine)>cosineTolerance)
+            out.push_back({DiagnosticSeverity::warning,"r33.angle_reuse",
+                "Reusing "+std::to_string(entry.sourceAngle)+"° data at the detector angle without angular interpolation for "+description});
+        if (entry.kind==R33DataKind::natural_elastic)
+            out.push_back({DiagnosticSeverity::warning,"r33.natural_target",
+                std::string(enriched ? "Using natural-target data for an enriched composition. " : "")+
+                "Isotope-resolved elastic yields are inferred from a common Rutherford correction for "+description});
+    }
 }
 
 void R33CrossSection::append_energy_boundaries(const ReactionChannel &channel,
                                                DetectedProduct detected, double cosine,
                                                std::vector<double> &boundaries) const {
-    for (const auto &entry : tables_)
+    const auto entries = channels_.find(channel_key(channel));
+    auto append=[&](const auto &index, const auto &key) {
+      if (const auto found=index.find(key);found!=index.end())
+      for (const auto i : found->second) {
+        const auto &entry = tables_[i];
         if (entry.matches(channel, detected, cosine)) {
             boundaries.push_back(entry.minimumKeV);
             boundaries.push_back(entry.maximumKeV);
         }
+      }
+    };
+    append(channels_,channel_key(channel));
+    if (channel.elastic())
+        append(natural_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
+}
+
+void R33CrossSection::append_step_intervals(const ReactionChannel &channel,
+                                            DetectedProduct detected, double cosine,
+                                            std::vector<CrossSectionStepInterval> &intervals) const {
+    auto append=[&](const auto &index,const auto &key) {
+      if (const auto entries=index.find(key);entries!=index.end())
+      for (const auto i : entries->second) {
+        const auto &entry = tables_[i];
+        if (!entry.table || !entry.matches(channel, detected, cosine))
+            continue;
+        // The brick yield already integrates these differential tables across
+        // every knot. Let the detector-resolution criterion control the spatial
+        // sampling, while the schedule boundaries still split the transport.
+        if (entry.kind == R33DataKind::differential && entry.units == CrossSectionUnits::mb_per_sr)
+            continue;
+        const auto first = intervals.size();
+        entry.table->append_step_intervals(entry.channel, detected, cosine, intervals);
+        auto begin = intervals.begin() + first;
+        for (auto it = begin; it != intervals.end(); ++it) {
+            it->minimumKeV = std::max(it->minimumKeV, entry.minimumKeV);
+            it->maximumKeV = std::min(it->maximumKeV, entry.maximumKeV);
+        }
+        intervals.erase(std::remove_if(begin, intervals.end(), [](const auto &interval) {
+            return interval.minimumKeV >= interval.maximumKeV;
+        }), intervals.end());
+      }
+    };
+    append(channels_,channel_key(channel));
+    if (channel.elastic())
+        append(natural_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
 }
 
 std::string R33CrossSection::provenance() const {
     std::string result = "r33;rutherford-fallback";
     for (const auto &entry : tables_) {
         result += ";" + (entry.table ? entry.table->provenance() : std::string("default_rbs"));
+        if (entry.kind==R33DataKind::total)
+            result += ":isotropic-cm";
+        else if (entry.kind==R33DataKind::natural_elastic)
+            result += ":natural-rutherford-correction";
+        if (entry.kind!=R33DataKind::total && entry.table &&
+            std::abs(std::cos(entry.sourceAngle*std::numbers::pi/180.)-entry.cosine)>cosineTolerance)
+            result += ":reused-"+std::to_string(entry.sourceAngle)+"deg";
         result += "[" + std::to_string(entry.minimumKeV) + "," +
                   std::to_string(entry.maximumKeV) + "]keV";
     }

@@ -1,6 +1,11 @@
 #include <ibeamsim/stopping_power.h>
 #include <ibeamcore/isotopes.h>
 #include <algorithm>
+#include <array>
+#include <limits>
+#include <map>
+#include <mutex>
+#include <shared_mutex>
 #include <cmath>
 #include <set>
 #include <stdexcept>
@@ -22,6 +27,12 @@ void validate_points(std::span<const StoppingPoint> points) {
     }
 }
 
+StoppingPower interpolate_between(const StoppingPoint &low, const StoppingPoint &high, double energy) {
+    const double fraction = (energy - low.energyKeV) / (high.energyKeV - low.energyKeV);
+    return {std::lerp(low.power.electronic, high.power.electronic, fraction),
+            std::lerp(low.power.nuclear, high.power.nuclear, fraction)};
+}
+
 StoppingPower interpolate(std::span<const StoppingPoint> points, double energy) {
     if (!(energy >= points.front().energyKeV && energy <= points.back().energyKeV))
         throw std::out_of_range("stopping table does not cover " + std::to_string(energy) + " keV");
@@ -29,10 +40,7 @@ StoppingPower interpolate(std::span<const StoppingPoint> points, double energy) 
                                       [](const auto &p, double e) { return p.energyKeV < e; });
     if (high == points.begin() || high->energyKeV == energy)
         return high->power;
-    const auto &low = *(high - 1);
-    const double fraction = (energy - low.energyKeV) / (high->energyKeV - low.energyKeV);
-    return {std::lerp(low.power.electronic, high->power.electronic, fraction),
-            std::lerp(low.power.nuclear, high->power.nuclear, fraction)};
+    return interpolate_between(*(high - 1), *high, energy);
 }
 
 bool same_composition(std::span<const ibeamcore::Species> a, std::span<const ibeamcore::Species> b) {
@@ -53,9 +61,60 @@ bool same_composition(std::span<const ibeamcore::Species> a, std::span<const ibe
 }
 }
 
+struct ElementalStoppingPower::GridCache {
+    static constexpr std::size_t blockSize = 2048;
+    static constexpr std::size_t capacity = 1024;
+    using Block = std::array<StoppingPower, blockSize>;
+
+    std::shared_ptr<const Block> get(std::size_t table, std::span<const StoppingPoint> points,
+                                     double origin, double spacing, std::size_t block) {
+        const auto key = std::tuple{table, origin, spacing, block};
+        {
+            std::shared_lock lock(mutex);
+            const auto found = blocks.find(key);
+            if (found != blocks.end())
+                return found->second;
+        }
+
+        auto samples = std::make_shared<Block>();
+        const auto first = block * blockSize;
+        const double start = origin + static_cast<double>(first) * spacing;
+        auto high = std::lower_bound(points.begin(), points.end(), start,
+            [](const StoppingPoint &point, double energy) { return point.energyKeV < energy; });
+        for (std::size_t i = 0; i < blockSize; ++i) {
+            const double energy = origin + static_cast<double>(first + i) * spacing;
+            while (high != points.end() && high->energyKeV < energy)
+                ++high;
+            if (high == points.end())
+                break;
+            if (energy >= points.front().energyKeV)
+                (*samples)[i] = high == points.begin() || high->energyKeV == energy
+                    ? high->power : interpolate_between(*(high - 1), *high, energy);
+        }
+
+        std::unique_lock lock(mutex);
+        // Keep the published blocks immutable. At capacity, serve grids
+        // with temporary blocks without growing the shared allocation.
+        if (blocks.size() >= capacity)
+            return samples;
+        return blocks.try_emplace(key, std::move(samples)).first->second;
+    }
+
+private:
+    std::shared_mutex mutex;
+    std::map<std::tuple<std::size_t, double, double, std::size_t>, std::shared_ptr<const Block>> blocks;
+};
+
+void StoppingPowerProvider::evaluate_grid(Ion moving, const ibeamcore::Layer &material,
+                                          double originKeV, double spacingKeV,
+                                          std::span<StoppingPower> grid, std::size_t offset) const {
+    for (std::size_t i = 0; i < grid.size(); ++i)
+        grid[i] = evaluate(moving, material, originKeV + static_cast<double>(offset + i) * spacingKeV);
+}
+
 ElementalStoppingPower::ElementalStoppingPower(std::vector<ElementStoppingTable> tables,
                                                std::string source)
-    : tables_(std::move(tables)), source_(std::move(source)) {
+    : tables_(std::move(tables)), gridCache_(std::make_shared<GridCache>()), source_(std::move(source)) {
     if (source_.empty() || tables_.empty())
         throw std::invalid_argument("stopping tables require source and data");
     std::set<std::tuple<int, int, std::string>> keys;
@@ -83,6 +142,47 @@ StoppingPower ElementalStoppingPower::evaluate(Ion moving, const ibeamcore::Laye
         result.nuclear += species.concentration * power.nuclear;
     }
     return result;
+}
+
+void ElementalStoppingPower::evaluate_grid(Ion moving, const ibeamcore::Layer &material,
+                                           double originKeV, double spacingKeV,
+                                           std::span<StoppingPower> grid, std::size_t offset) const {
+    if (grid.empty())
+        return;
+    if (!(spacingKeV >= 0) || !std::isfinite(spacingKeV) || !std::isfinite(originKeV) ||
+        offset > std::numeric_limits<std::size_t>::max() - (grid.size() - 1))
+        throw std::invalid_argument("invalid stopping energy grid");
+    std::fill(grid.begin(), grid.end(), StoppingPower{});
+    const double firstKeV = originKeV + static_cast<double>(offset) * spacingKeV;
+    const double lastKeV = originKeV + static_cast<double>(offset + grid.size() - 1) * spacingKeV;
+    for (const auto &species : material.species) {
+        if (species.concentration == 0)
+            continue;
+        const auto table = std::find_if(tables_.begin(), tables_.end(), [&](const auto &t) {
+            return t.ion == moving && t.element == species.element;
+        });
+        if (table == tables_.end())
+            throw std::out_of_range("missing stopping table for " + species.element);
+        const auto &points = table->points;
+        if (!(firstKeV >= points.front().energyKeV && lastKeV <= points.back().energyKeV))
+            throw std::out_of_range("stopping table does not cover the energy grid");
+        const auto index = static_cast<std::size_t>(table - tables_.begin());
+        const double concentration = species.concentration;
+        for (std::size_t assembled = 0; assembled < grid.size();) {
+            const auto position = offset + assembled;
+            const auto inBlock = position % GridCache::blockSize;
+            const auto length = std::min(grid.size() - assembled, GridCache::blockSize - inBlock);
+            const auto values = gridCache_->get(index, points, originKeV, spacingKeV,
+                                                 position / GridCache::blockSize);
+            const auto *source = values->data() + inBlock;
+            auto *destination = grid.data() + assembled;
+            for (std::size_t i = 0; i < length; ++i) {
+                destination[i].electronic += concentration * source[i].electronic;
+                destination[i].nuclear += concentration * source[i].nuclear;
+            }
+            assembled += length;
+        }
+    }
 }
 
 std::string ElementalStoppingPower::provenance() const { return source_; }

@@ -1,6 +1,6 @@
 # iBeamSim project template in TOML.
 format = "ibeamsim.project"
-format_version = 1
+format_version = 2
 
 [setup.beam]
 particle = "1H"
@@ -34,14 +34,16 @@ live_time_s = 60.0
 
 [calculation]
 detected_product = "scattered_projectile" # Use "target_recoil" for ERDA.
-# Keep elastic counts when adding reaction tables. Use false for reaction-only spectra.
-include_elastic = true
 
 [calculation.cross_section]
+# Use false for reaction-only spectra.
+include_elastic = true
 default_elastic = "rutherford"
 # Relative to this project file. Look up filenames in this folder and its
 # subfolders. Each selected filename must have exactly one match.
-folder = "../physics_data/cross_sections"
+r33_folder = "../physics_data/cross_sections"
+# Use "none", "lecuyer", "andersen", or "universal".
+rutherford_screening = "none"
 
 # Example schedule for 1H on 16O at 150 degrees. Match beam and geometry
 # before enabling. At a shared endpoint the next interval takes precedence.
@@ -58,60 +60,74 @@ folder = "../physics_data/cross_sections"
 # energy_min_kev = 100.0
 # energy_max_kev = 4080.0
 
-# Optional natural-target override. Supply a table for natural oxygen.
-# Apply it to the whole natural element using the table's normalization.
-# Choose either natural-target or isotope-specific data for each element
-# and reaction channel. Use isotope-specific data for enriched targets.
-# [calculation.cross_section.natural_targets."Onat".elastic]
-# model = "r33"
-# file = "natural-oxygen-table.r33"
-
 # Optional nonelastic ejectile spectrum for 2H on 14N at 150°.
 # The reader obtains the products and Q-value from the R33 header.
 # [[calculation.cross_section.elements.N.isotopes."14N".channels."14N(d,a0)12C"]]
 # model = "r33"
 # file = "SC_14N_2H_4He0_12C_150.0.r33"
+# For an angle-integrated, identified two-body table, explicitly set
+# assume_isotropic_cm = true in its selection to convert to lab differential data.
+# Natural differential elastic tables can use an isotope key such as "natFe"
+# with the channel "natFe(p,p)natFe". They fill gaps in isotope-specific elastic data.
 
 [calculation.stopping]
 # Zero energy loss is suitable for the ideal thin-layer example below.
 # For an elemental_table provider, supply a project-relative file with rows:
 # [ion] element energy_keV electronic [nuclear]. Stopping is in keV per
 # 10^15 atoms/cm^2. Omit the ion for tables belonging to the beam projectile.
-model = "none"
-include_nuclear = false
-# file = "stopping/proton-tables.txt"
+electronic_model = "none"
+# "tabulated" uses the nuclear column from the electronic stopping table.
+nuclear_model = "none"
+# electronic_file = "stopping/proton-tables.txt"
+# To use SRIM on Windows, set electronic_model = "srim" and set:
+srim_folder = "C:/SRIM"
 
 [calculation.transport]
-cutoff_kev = 1.0
-# Maximum nominal energy loss per step.
-incident_step_kev = 2.0
-outgoing_step_kev = 2.0
-# Use "direct" for direct integration.
-method = "range_integral"
+cutoff_kev = 10.0
+
+[calculation.transport.incident]
+mode = "adaptive"
+adaptive_max_energy_loss_kev = 12.0
+fixed_energy_loss_kev = 2.0
+
+[calculation.transport.outgoing]
+# Adaptive mode uses range integrals where supported. Fixed mode integrates directly.
+mode = "adaptive"
+adaptive_max_energy_loss_kev = 32.0
+fixed_energy_loss_kev = 2.0
 
 [calculation.straggling]
 # Use "bohr", "chu", or "chu_yang" with a stopping provider.
+# Chu and Chu-Yang correction tables are supplied by the library.
 model = "none"
-# For "chu":
-# chu_table = "../physics_data/stopping/CHU_CORR.DAT"
-# For "chu_yang":
-# yang_coefficients = "../physics_data/stopping/YANG_COEFF.DAT"
-# fermi_coefficients = "../physics_data/stopping/SCOEF.95A"
+# Optional Bohr nuclear energy-loss variance. This is separate from nuclear stopping.
+nuclear_model = "none"
+distribution = "gaussian"
+
+[calculation.scattering]
+# Use "Amsel" or "Szilagyi" with a stopping provider.
+# Dual scattering is reserved for future implementation.
+multiple_scattering_small_angle_model = "None"
+dual = false
 
 [calculation.detector_response]
 # Use "analytic" to evaluate the Gaussian integral directly.
-gaussian_evaluation = "lookup"
+evaluation = "lookup"
 
 [calculation.pileup]
-# With "pair_sum", set resolving_time_s. The full result has 2N - 1 bins.
+# With "pair_sum", the full result has 2N - 1 bins.
 model = "none"
-# resolving_time_s = 1.0e-6
+# resolving_time_s = 4.5e-7   # Default when pair_sum is enabled.
 
 [[sample.layers]]
 # Layer order runs from the surface toward the substrate.
 # Areal thickness is expressed in 10^15 atoms/cm^2.
 areal_thickness = 1.0
 composition = { Cu = 1.0 }
+# Optional layer geometry. Dimensional values use 10^15 atoms/cm^2.
+# roughness = 0.0          # Gaussian-equivalent thickness FWHM.
+# porosity_fraction = 0.0  # Pore volume fraction, below one.
+# pore_diameter = 0.0      # Set a positive diameter for a porous layer.
 # Optional isotope fractions within an element. Omission uses natural abundances.
 # isotopes = { Cu = { "63" = 0.6915, "65" = 0.3085 } }
 
@@ -123,6 +139,39 @@ composition = { Cu = 1.0 }
 # [[sample.foil.layers]]
 # areal_thickness = 100.0
 # composition = { C = 1.0 }
+
+# GUI fitting settings. Region endpoints are zero-based and inclusive.
+# The default region uses Neyman over all observed channels.
+# Omit high to follow the last experimental channel.
+[fitting]
+optimizer = "ARRDE"   # ARRDE, DE or NelderMead
+max_evals = 10000
+n_threads = 1
+
+# Override Minion defaults for an algorithm in the Optimizer tab.
+# [fitting.optimizer_settings.ARRDE]
+# population_size = 32
+
+[fitting.uncertainty]
+method = "Hessian"
+confidence_level = 0.9
+n_replicas = 64
+threads_per_replica = 1
+parallel_replica_fits = 64
+optimizer = "ARRDE"
+max_evals_per_replica = 2000
+
+[[fitting.regions]]
+low = 0
+# high = 400         # Omit to use the last observed channel.
+weight = 1.0
+loss = "Neyman"       # Neyman, Poisson, NLL or MSE
+#
+# [fitting.parameters.particles_sr]
+# fit = true
+# value = 1.0e12
+# low = 5.0e11
+# high = 2.0e12
 
 [spectra]
 # Counts follow channel order, starting at zero. Empty arrays are placeholders.

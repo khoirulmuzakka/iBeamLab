@@ -15,7 +15,60 @@ enum class CalibrationConvention {
     channel_lower_edges ///< Channel i spans polynomial indices i to i + 1.
 };
 
-enum class BatchKernel { automatic, packed, candidate };
+
+enum class StepMode { adaptive, fixed };
+enum class NuclearStoppingModel { none, tabulated, universal };
+enum class StragglingDistribution { gaussian, asymmetric_gaussian };
+enum class GaussianEvaluation { lookup, analytic };
+
+struct StepSettings {
+    StepMode mode = StepMode::adaptive;
+    double adaptiveMaxEnergyLossKeV = 12; ///< Nominal energy-loss cap in adaptive mode.
+    double fixedEnergyLossKeV = 2; ///< Nominal direct energy-loss step in fixed mode.
+
+    double energy_loss_kev() const {
+        return mode == StepMode::adaptive ? adaptiveMaxEnergyLossKeV : fixedEnergyLossKeV;
+    }
+};
+
+struct TransportSettings {
+    double cutoffKeV = 10; ///< Minimum energy for incident and outgoing transport.
+    StepSettings incident; ///< Selects the collision brick widths.
+    StepSettings outgoing{StepMode::adaptive, 32, 2}; ///< Selects ejectile transport through the sample and foil.
+};
+
+struct StoppingSettings {
+    std::shared_ptr<const StoppingPowerProvider> electronic; ///< Empty means zero stopping.
+    NuclearStoppingModel nuclear = NuclearStoppingModel::none;
+};
+
+struct StragglingSettings {
+    StragglingModel model = StragglingModel::none; ///< Electronic energy-loss straggling.
+    NuclearStragglingModel nuclearModel = NuclearStragglingModel::none; ///< Additional elastic nuclear variance.
+    StragglingDistribution distribution = StragglingDistribution::gaussian;
+    std::shared_ptr<const StragglingCorrections> corrections;
+};
+
+enum class SmallAngleScatteringModel { none, amsel, szilagyi };
+
+struct ScatteringSettings {
+    SmallAngleScatteringModel smallAngleModel = SmallAngleScatteringModel::none;
+    bool dual = false;
+};
+
+struct DetectorResponseSettings {
+    GaussianEvaluation evaluation = GaussianEvaluation::lookup;
+};
+
+struct PileupSettings {
+    std::optional<double> resolvingTimeS; ///< Empty disables pair-sum pileup.
+};
+
+struct CrossSectionSettings {
+    std::shared_ptr<const DifferentialCrossSection> provider; ///< Empty selects Rutherford.
+    RutherfordScreening rutherfordScreening = RutherfordScreening::none;
+    bool includeElastic = true;
+};
 
 /** @brief Physics and detector-response overrides for one measurement. */
 struct MeasurementCalculation {
@@ -30,23 +83,15 @@ struct MeasurementCalculation {
 struct CalculationSettings {
     /// Omitted labels use the defaults from MeasurementCalculation.
     std::vector<MeasurementCalculation> measurements;
-    /// Empty selects zero energy loss for ideal thin-layer calculations. Detector foils require a provider.
-    std::shared_ptr<const StoppingPowerProvider> stopping;
-    std::size_t channels = 0; ///< Zero sizes to the simulated range. Pair-sum output has 2N - 1 channels.
-    double cutoffKeV = 1; ///< Terminate transport and discard outgoing particles at or below this energy.
-    double incidentStepKeV = 2; ///< Maximum nominal energy loss per incident brick.
-    double outgoingStepKeV = 2; ///< Maximum nominal energy loss per direct outgoing step.
-    bool nuclearStopping = false; ///< Include the provider's nuclear energy-loss term.
-    bool useRangeTransport = true; ///< Reuse range integrals for outgoing projectiles in thick target layers.
-    bool useGaussianLookup = true; ///< Interpolate the Gaussian integral. False uses the analytic error function.
-    /// Shared by all measurements and batch workers, unless overridden by a measurement.
-    /// Empty selects unscreened Rutherford.
-    std::shared_ptr<const DifferentialCrossSection> crossSection;
-    StragglingModel straggling = StragglingModel::none;
-    /// Required for `chu` and `chu_yang`. Shared read-only by batch workers.
-    std::shared_ptr<const StragglingCorrections> stragglingCorrections;
-    bool includeElastic = true; ///< Include the elastic spectrum alongside configured reactions.
-    BatchKernel batchKernel = BatchKernel::automatic; ///< Use packed transport for straggling with range tables.
+    TransportSettings transport;
+    StoppingSettings stopping;
+    StragglingSettings straggling;
+    ScatteringSettings scattering;
+    DetectorResponseSettings detectorResponse;
+    PileupSettings pileup;
+    CrossSectionSettings crossSection;
+    std::size_t channels = 0; ///< Zero sizes to the simulated range.
+    bool requireCrossSectionCoverage = false; ///< Reject active isotopes lacking a usable reaction when elastic is disabled.
 };
 
 /** @brief Persistent worker pool that can be shared by independent simulators. */
@@ -74,6 +119,8 @@ private:
  * Calls on one simulator instance must be serialized by the caller. Separate
  * instances can share a BatchExecutor and immutable cross-section and stopping
  * providers. Cancellation is cooperative and scoped to the simulator instance.
+ * Single-experiment runs report advisory cross-section diagnostics. For
+ * multi-candidate fits, use preflight() to inspect assumptions separately.
  */
 class IBEAMLAB_API IBeamEngine final : public ibeamcore::simulation::Simulator {
 public:
@@ -84,6 +131,8 @@ public:
      */
     explicit IBeamEngine(CalculationSettings, std::size_t batchWorkers = 1,
                             std::shared_ptr<BatchExecutor> executor = {});
+    /// Validate cross-section coverage and report assumptions for the current sample and setup.
+    std::vector<CrossSectionDiagnostic> preflight(const ibeamcore::Experiment &) const;
     /** @brief Simulate one experiment, reusing the supplied result storage. */
     void simulate(const ibeamcore::Experiment &, ibeamcore::simulation::Result &) override;
     /** @brief Return an owning result for every input, in input order. */
@@ -98,9 +147,23 @@ public:
      */
     void simulate_batch(std::span<const ibeamcore::Experiment>, std::span<ibeamcore::simulation::Result>,
                         ibeamcore::simulation::Progress = {}) override;
+    /** @brief Return ordered results, optionally retaining pre-pileup element contributions. */
+    std::vector<ibeamcore::simulation::Result> simulate_batch(
+        std::span<const ibeamcore::Experiment>, bool save_elemental_spectra);
+    /** @brief Write ordered results and optional element contributions into caller-owned slots. */
+    void simulate_batch(std::span<const ibeamcore::Experiment>, std::span<ibeamcore::simulation::Result>,
+                        bool save_elemental_spectra, ibeamcore::simulation::Progress);
     /** @brief Return the selected models, data sources and numerical settings. */
     std::string provenance() const override;
 private:
+    bool reportCrossSectionDiagnostics_ = false;
+    std::vector<CrossSectionDiagnostic> cross_section_diagnostics(const ibeamcore::Experiment &,
+                                                                  bool advisory) const;
+    void simulate_candidate(const ibeamcore::Experiment &, ibeamcore::simulation::Result &,
+                            bool saveElemental, bool advisoryDiagnostics);
+    void simulate_flat_candidate(const ibeamcore::Experiment &, ibeamcore::simulation::Result &,
+                                 bool saveElemental, bool porous, bool deferPileup,
+                                 bool reuseThicknessRanges = false);
     CalculationSettings settings_;
     std::size_t batchWorkers_;
     std::shared_ptr<BatchExecutor> executor_;

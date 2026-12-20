@@ -26,6 +26,8 @@ class IBEAMLAB_API Objective {
                         std::span<double> costs);
     /** @brief Decode one optimizer coordinate vector into a physical experiment. */
     ibeamcore::Experiment decode(std::span<const double>) const;
+    /** @brief Decode optimizer coordinates to the reported physical parameter values. */
+    ibeamcore::Counts physical_values(std::span<const double>) const;
     Result best_result() const;
     /** Borrow the best solver coordinates without copying sample/spectrum snapshots.
      * Values may change after evaluation. Access is serialized with evaluation. */

@@ -1,0 +1,590 @@
+\documentclass[11pt]{article}
+\usepackage[margin=0.8in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{./}{docs/ibeamsim/}}
+\setlength{\emergencystretch}{2em}
+\title{iBeamSim Physics Reference}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Forward model}
+
+iBeamSim predicts expected channel counts for a planar stack of homogeneous
+layers. The model uses nonrelativistic, single-scattering kinematics with a
+stationary target atom. Rutherford backscattering spectrometry (RBS) detects
+the scattered projectile. Elastic recoil detection analysis (ERDA) detects
+the recoiling target atom. A tabulated differential cross section can replace
+the Rutherford cross section for a supported elastic channel. A tabulated
+two-body nuclear reaction contributes the spectrum of its ejectile.
+
+The sample, experimental setup, and calculation settings are the three inputs
+to the forward calculation,
+\begin{equation}
+  \boldsymbol{s}=\mathcal{F}(\boldsymbol{A},\xi,\kappa).
+\end{equation}
+Here \(\boldsymbol{A}\) describes the ordered layer areal densities and any
+detector foils, \(\xi\) describes the measurement, and \(\kappa\) selects the
+physical models and numerical settings. For layer \(\ell\), let \(t_\ell\) be
+its areal thickness, \(c_{\ell e}\) the atomic fraction of element \(e\),
+and \(f_{\ell ei}\) the fraction of isotope \(i\) within that element. Then
+\begin{equation}
+  A_{\ell e}=t_\ell c_{\ell e},
+  \qquad
+  A_{\ell ei}=t_\ell c_{\ell e}f_{\ell ei},
+  \qquad
+  \sum_e c_{\ell e}=1,\qquad \sum_i f_{\ell ei}=1.
+\end{equation}
+Areal thicknesses and depths are numerical values in units of
+\(10^{15}\,\mathrm{atoms\,cm^{-2}}\). iBeamSim resolves the specified isotope
+fractions or uses the iBeamLab natural abundance data. If a surrogate uses
+only elemental areal densities, its isotope fractions must be fixed or
+supplied separately.
+
+\section{Geometry and transport}
+
+Let \(\alpha\) be the beam incidence angle from the inward surface normal,
+\(\beta\) the outgoing direction angle from the outward normal, and \(\theta\)
+the laboratory angle from the incident beam to the outgoing trajectory.
+A normal depth increment \(dz\) corresponds to an incident path increment
+\(du=dz/\cos\alpha\). For a collision at depth \(z\) within layer \(\ell\),
+the outgoing path within that layer is
+\begin{equation}
+  u_{\ell,\mathrm{out}}=
+  \begin{cases}
+    z/\cos\beta, & \cos\beta>0,\\
+    (t_\ell-z)/|\cos\beta|, & \cos\beta<0 .
+  \end{cases}
+\end{equation}
+The outgoing particle then traverses the layers toward the entrance surface
+or the rear surface, respectively. Their path thicknesses are
+\(t_j/|\cos\beta|\). A layer in a detector foil contributes
+\(t_{\mathrm{foil}}/\cos\gamma\), where \(\gamma\) is the angle from the
+foil normal. The model excludes grazing exit through planar layers.
+
+\subsection{Stopping power}
+
+For a moving ion of kinetic energy \(E\), the stopping provider returns
+electronic and nuclear components in keV per areal-thickness unit.
+The code integrates
+\begin{equation}
+  \frac{dE}{du}=-S(E),\qquad S(E)=S_{\mathrm{el}}(E)+\eta S_{\mathrm{nuc}}(E),
+  \qquad \eta\in\{0,1\}.
+\end{equation}
+The nuclear term is optional and represents energy loss in transport. The
+differential scattering model is selected independently. For elemental
+tables the provider evaluates each component separately by atomic-fraction
+mixing,
+\begin{equation}
+  S_{\ell}^{(k)}(E)=\sum_e c_{\ell e}\,S_{e}^{(k)}(E),
+  \qquad k\in\{\mathrm{el},\mathrm{nuc}\}.
+\end{equation}
+Tabulated values are interpolated linearly in energy. A compound table can
+supply stopping for its declared composition directly. The incoming leg
+uses projectile stopping, while the outgoing leg and foil use stopping for
+the detected species.
+
+For a remaining path \(u_{\mathrm{rem}}\) in the current material, the
+stepwise solver chooses
+\begin{align}
+  h &= \min\!\left(u_{\mathrm{rem}},
+    \frac{\min(\Delta E_{\max},E/4)}{S(E)}\right), \\[2pt]
+  E_{\mathrm{mid}} &= E-\tfrac12 hS(E), \\
+  E_{\mathrm{next}} &= \max\!\left(0,E-hS(E_{\mathrm{mid}})\right).
+\end{align}
+For \(S(E)=0\), the step spans the remaining path without energy loss.
+The incident calculation uses the mean of the endpoint energies as the
+representative collision energy for a brick. The spectrum uses the
+transported brick faces to represent its finite depth extent.
+
+For repeated outgoing ion transport in thick target layers, the
+solver can tabulate the areal range above the cutoff \(E_{\mathrm{cut}}\),
+\begin{equation}
+  R(E)=\int_{E_{\mathrm{cut}}}^{E}\frac{dE'}{S(E')},
+  \qquad
+  E_{\mathrm{out}}=R^{-1}\!\bigl(R(E_{\mathrm{in}})-u\bigr).
+\end{equation}
+The table uses trapezoidal integration on a uniform energy grid, followed
+by linear interpolation of range and inverse range. The grid spacing is the
+outgoing adaptive cap, limited to 128 keV and divided by four when variance
+is tabulated. Range lookup applies where the tabulated range is strictly
+increasing and covers the required energy interval. Other paths use stepwise
+integration. If \(u\geq R(E_{\mathrm{in}})\), the particle reaches the
+cutoff and its contribution is discarded. The simulator also discards
+products at or below the cutoff after stepwise transport.
+
+\section{Elastic collision kinematics}
+
+Let \(m\) and \(M\) be the projectile and target masses and \(E\) the local
+projectile energy. Let \(a\) be the mass of the detected product and \(b\)
+the mass of its partner. For an elastic collision, these are \(m,M\) for
+projectile detection and \(M,m\) for recoil detection. Conservation of
+energy and momentum gives
+\begin{align}
+  p_0 &= \sqrt{2mE},
+  & E_{\mathrm{CM}} &= \frac{M}{m+M}E, \\
+  p_* &= \sqrt{2\frac{ab}{a+b}E_{\mathrm{CM}}},
+  & B &= \frac{a}{a+b}p_0 .
+\end{align}
+Here \(p_*\) is the magnitude of the detected product momentum in the
+center-of-mass frame and \(B\) is its momentum shift along the beam axis.
+Writing the detected momentum in the lab as \(p\,\hat{\boldsymbol{n}}\),
+the magnitude condition \(\lVert p\,\hat{\boldsymbol{n}} -
+B\,\hat{\boldsymbol{z}}\rVert=p_*\) gives
+\begin{align}
+  D &= p_*^2-B^2\sin^2\theta, \\
+  p_{\pm} &= B\cos\theta \pm \sqrt{D}, \\
+  E_{\pm}' &= \frac{p_{\pm}^2}{2a},
+  & \mu_{\pm} &= \frac{p_{\pm}\cos\theta-B}{p_*}.
+\end{align}
+The solver keeps the positive-momentum branches for \(D\geq0\).
+Here \(\mu_\pm=\cos\theta_{\mathrm{CM},\pm}\) is the angle cosine of
+the detected product in the center-of-mass frame. The solid-angle
+Jacobian for each branch is
+\begin{equation}
+  J_\pm=\left|\frac{d\Omega_{\mathrm{CM}}}{d\Omega_{\mathrm{lab}}}\right|_\pm
+       =\frac{p_\pm^2}{p_*\sqrt{D}}.
+\end{equation}
+A positive-momentum turning point at \(D=0\) is singular in the
+point-detector model. For fixed masses and geometry, \(E_\pm'/E\),
+\(\mu_\pm\), and \(J_\pm\) are independent of \(E\). iBeamSim computes
+these factors once for each isotope at the measurement angle.
+See the kinematics discussion in the SIMNRA User's Guide~\cite{simnra}.
+
+\section{Differential cross section and yield}
+
+The built-in model uses the unscreened Coulomb result
+\begin{equation}
+  \left(\frac{d\sigma}{d\Omega}\right)_{\!\mathrm{CM}}
+  =
+  \left[
+    \frac{k_{\mathrm{e}} Z_1Z_2e^2}
+         {4E_{\mathrm{CM}}\sin^2(\chi/2)}
+  \right]^2,\qquad k_{\mathrm{e}}=\frac{1}{4\pi\varepsilon_0}.
+\end{equation}
+Here \(\chi\) refers to the \emph{projectile} in the center-of-mass frame.
+For projectile detection, \(\cos\chi=\mu_\pm\). For recoil detection,
+\(\cos\chi=-\mu_\pm\) because the two products have opposite momenta
+in that frame. The laboratory differential cross section of each branch
+is obtained by multiplying by \(J_\pm\). The code uses
+\(k_{\mathrm{e}}e^2=1439.96455\,\mathrm{keV\,fm}\) and
+\(1\,\mathrm{fm}^2=10\,\mathrm{mb}\).
+A fixed-angle table supplies the laboratory differential cross section
+directly for a unique branch within its declared energy coverage.
+An R33 table replaces Rutherford only for its reaction, detected product,
+laboratory angle, and local incoming projectile energy. For tables reported
+as ratios, the interpolated ratio multiplies the Rutherford value at that
+energy. Tables for the same channel and angle may share an endpoint, which
+belongs to the table starting there. Overlapping intervals are rejected.
+Uncovered elastic collisions use Rutherford by default. The incident
+transport splits steps at cross-section coverage boundaries.
+See the Rutherford scattering and recoil discussion in the SIMNRA User's
+Guide~\cite{simnra}.
+
+Let \(P=N_{\mathrm{ion}}\Delta\Omega\) be the exposure stored as
+\texttt{particlesSr}. The detector is represented by its nominal angle
+and effective solid angle. For a normal layer step of numerical width
+\(\Delta z\), the contribution of an isotope and branch is
+\begin{equation}
+  Y_{\ell ei,\pm} =
+    10^{-12}\,
+    P\,\frac{\Delta z}{\cos\alpha}
+    c_{\ell e} f_{\ell ei}
+    \left(\frac{d\sigma}{d\Omega}\right)_{\!\mathrm{lab},\pm},
+\end{equation}
+where the differential cross section is numerical in
+\(\mathrm{mb\,sr^{-1}}\). The conversion factor follows from
+\(1\,\mathrm{mb}=10^{-27}\,\mathrm{cm^2}\) and the areal-density unit
+\(10^{15}\,\mathrm{atoms\,cm^{-2}}\). Fixed incident steps use the
+cross section at the representative collision energy. Adaptive steps can
+integrate the cross section over the brick's incident energy interval.
+
+\section{Detector response and channel integration}
+
+Let \(W_{\mathrm{det}}\) and \(W_{\mathrm{beam}}\) be the detector and beam
+full widths at half maximum in keV, and let \(K=E'/E\) be the elastic
+energy ratio of the detected branch. The implemented Gaussian width is
+\begin{equation}
+  \sigma_E=\frac{\sqrt{W_{\mathrm{det}}^2+(K W_{\mathrm{beam}})^2}}
+                    {2\sqrt{2\ln 2}} .
+\end{equation}
+For a two-body reaction, the kinematics uses the R33 Q-value and the
+ejectile and residual masses at each collision energy. The incident
+variance is multiplied by \((\partial E'/\partial E)^2\) at fixed lab angle.
+This reduces to \(K^2\) in the elastic case. A nonelastic channel contributes
+only where its absolute cross-section table covers the collision.
+
+With Bohr straggling enabled, the variance \(V\) is propagated over each
+transport step. Following the SIMNRA guide~\cite{simnra}, the update is
+\begin{equation}
+  V_{\mathrm{out}} =
+    \left[\frac{\epsilon(E_{\mathrm{out}})}{\epsilon(E_{\mathrm{in}})}\right]^2
+    V_{\mathrm{in}} +
+    2.6\times10^{-4} Z_1^2\,\Delta x \sum_e c_e Z_e .
+\end{equation}
+Here \(\Delta x\) is the path areal thickness in \(10^{15}\) atoms/cm\(^2\),
+and \(V\) is expressed in keV\(^2\). The stopping ratio is taken as one
+when the entrance stopping is zero. The engine applies the kinematic
+derivative to incident variance and propagates the resulting product
+variance through the target and detector foil. Bohr and Chu use a midpoint
+variance for the brick. Chu--Yang uses the mean of the two transported
+face variances for a brick that survives in full. The detector variance
+is added before bin integration.
+
+For Chu and Chu--Yang, the statistical term uses the atomic-fraction sum
+\(\sum_e c_e Z_e F(E/M_1,Z_1,Z_e)\) in place of \(\sum_e c_e Z_e\).
+The engine evaluates \(F\) at the local midpoint energy of the transport
+segment. For Chu, \(F=H\) is interpolated from \texttt{CHU\_CORR.DAT}
+and uses the endpoint factor outside the table range. For Chu--Yang the
+solid-target correction is
+\begin{equation}
+  F = \gamma^2 H_{\mathrm{fit}} +
+      \frac{\Delta\sigma_{\mathrm{Yang}}^2}{\sigma_{\mathrm{Bohr}}^2},
+  \qquad
+  H_{\mathrm{fit}} =
+    \frac{1}{1+A_1 u^{A_2}+A_3 u^{A_4}},
+\end{equation}
+where \(u\) is energy in MeV/u. The coefficients \(A_i\) come from
+\texttt{YANG\_COEFF.DAT}. The fluctuation term follows the solid-target
+fits in the SIMNRA guide, with unit effective charge fraction for
+hydrogen and the Ziegler effective charge prescription for heavier ions.
+For ions heavier than helium, elemental Fermi velocities come from
+\texttt{SCOEF.95A}.
+
+For calibration polynomial \(g(q)=a_0+a_1q+a_2q^2\), channel \(j\) has
+edges \(g(j-1/2),g(j+1/2)\) under the channel-center convention and
+\(g(j),g(j+1)\) under the channel-lower-edge convention. For a contribution
+of yield \(Y\) and exit energy \(E_d\), its expected counts in a channel
+with edges \(L_j,U_j\) are
+\begin{equation}
+  s_j^{(Y)}=\frac{Y}{2}\left[
+    \operatorname{erf}\!\left(\frac{U_j-E_d}{\sqrt{2}\sigma_E}\right)
+    -
+    \operatorname{erf}\!\left(\frac{L_j-E_d}{\sqrt{2}\sigma_E}\right)
+  \right].
+\end{equation}
+This expression applies to a point in energy. For a finite brick the
+simulator integrates the response across the interval between its
+transported faces, then sums channel counts over depths, isotopes, and
+kinematic branches. With zero Gaussian width, counts are apportioned by
+the overlap between that interval and each channel.
+
+\subsection{Optional pileup}
+
+The optional detector postprocessing uses the same channel-index pair-sum
+model as iBeamLab inference. Let \(x_j\) be the single-event spectrum,
+\(C=\sum_j x_j\), \(T\) the real time, \(L\) the live time, and \(\tau\)
+the resolving time. With \(A=(\tau/T)\exp(-\tau C/T)\), the model is
+\begin{equation}
+  y_j=\frac{L}{T}\left[(1-2AC)x_j+A(x*x)_j\right],
+  \qquad (x*x)_j=\sum_k x_kx_{j-k}.
+\end{equation}
+The convolution uses zero extension and produces \(2N-1\) channels for
+an \(N\)-channel input. The pair sum is defined on channel indices.
+Its equivalence to adding calibrated energies depends on the calibration.
+The live-time factor in this expression is applied when this optional
+postprocessing runs.
+
+\section{Optimized forward calculation}
+
+\subsection{Adaptive bricks and integrated cross sections}
+
+A fine-step calculation resolves the incident path with many small
+bricks. Each brick still incurs collision, outgoing transport, and detector
+integration work for its active reaction branches. Narrowing the incident
+step reduces spatial discretization error, at the cost of more forward
+work. The fine-step reference used below fixes the incident energy loss
+at 0.25 keV and retains adaptive outgoing transport.
+
+The adaptive engine estimates the detector-energy change per unit incident
+energy loss using an elastic kinematic factor and the ratio of exit to
+incident path lengths. It chooses the incident step from the resulting
+energy scale, the detector resolution, and the propagated incident
+variance. It also enforces the configured step cap, layer interfaces,
+cross-section coverage boundaries, a fractional energy-loss limit at
+low energy, and a minimum depth sampling within each layer.
+
+For an absolute differential R33 table, let
+\(q(E)=d\sigma/d\Omega\) and let \(F(E)=\int^E q(x)\,dx\) be the
+cumulative integral of the piecewise-linear table. For a brick traversing
+\([E_-,E_+]\), adaptive yield calculation uses
+\begin{equation}
+  \overline{q} =
+  \frac{F(E_+)-F(E_-)}{E_+-E_-}.
+\end{equation}
+The engine precomputes the integral at each knot. Two endpoint lookups
+and partial-segment integrals then account for the tabulated structure
+inside a brick. The absolute differential table therefore does not force
+a transport boundary at each steep interval. The engine retains the
+selected coverage limits as boundaries. For very narrow intervals it
+uses the local table value to avoid cancellation in the difference of
+cumulative integrals. The energy average approximates a path average
+when stopping varies little within the brick. A line or resonance
+concentrated inside one brick can still shift the distribution of counts
+within that brick even when its integrated yield is accurate.
+
+\subsection{Transported faces and outgoing range tables}
+
+The two brick faces give the detector-entry energy interval
+\([E_a,E_b]\), with the energies ordered after transport. A transported
+rear face can serve as the next brick's front face for the same branch
+within a layer. For a nondegenerate interval and a common Gaussian
+width \(\sigma\), its channel contribution is
+\begin{equation}
+  s_j^{(Y)}=\frac{Y}{E_b-E_a}
+    \int_{E_a}^{E_b}
+    \left[\Phi\!\left(\frac{U_j-E}{\sigma}\right)
+          -\Phi\!\left(\frac{L_j-E}{\sigma}\right)\right]dE ,
+\end{equation}
+where \(\Phi\) is the standard normal cumulative distribution. The
+response evaluates the integral using a normal antiderivative with
+analytic or lookup evaluation. When the two faces coincide, the response
+reduces to the point expression above. This interval representation
+reduces the oscillations produced by depositing isolated midpoint peaks
+from widely spaced bricks. It treats the unbroadened yield density as
+uniform across the detector-energy interval.
+
+For an outgoing path, the range equation replaces repeated integration
+over the same homogeneous material with two interpolations and a
+subtraction. Let \(G(E)\) be the local variance production rate per unit
+path. For the stopping-ratio variance model, define
+\begin{equation}
+  J(E)=\int_{E_{\mathrm{cut}}}^{E}\frac{G(x)}{S(x)^3}\,dx,
+  \qquad
+  V_{\mathrm{out}}=S(E_{\mathrm{out}})^2
+  \left[\frac{V_{\mathrm{in}}}{S(E_{\mathrm{in}})^2}
+        +J(E_{\mathrm{in}})-J(E_{\mathrm{out}})\right].
+\end{equation}
+The corresponding integral table avoids repeatedly evaluating straggling
+along eligible outgoing paths. Worker-local tables can be reused when the
+material, ion, grid, and physics match. For published stopping formulas,
+the worker caches energy-independent composition factors and continues to
+evaluate the energy-dependent terms. At an incident coverage boundary a
+bracketed secant solve usually locates the step endpoint in fewer stopping
+evaluations than pure bisection. Bisection remains available if needed.
+
+\subsection{Parallel fitting and measured trade-offs}
+
+Fits share immutable cross-section and stopping providers and a native
+worker pool. Each worker keeps its own transport workspace and each
+candidate writes its own result. Multi-candidate batches omit advisory
+cross-section messages, avoiding repeated source scans and string
+construction. Explicit preflight and interactive single simulations
+still report those messages. Required cross-section coverage checks
+continue to run when configured.
+
+Table~\ref{tab:optimized-throughput} summarizes the
+\path{isim/simnra_benchmark_thin.isim} workload, which contains one
+layer of \(200{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\).
+It uses the saved R33 selections, Andersen screening, published
+Ziegler--Biersack stopping, Chu--Yang and nuclear straggling, and Amsel
+scattering. Throughput is the median of three rounds of 64 concurrent
+fits with 128 candidates and one native worker per fit. Elemental
+spectrum capture was off for timing.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{lrr}
+    \hline
+    Candidate set & Per-candidate advisories & Advisories skipped \\
+    \hline
+    Repeated saved sample & 8,305 & 10,906 \\
+    Varied thickness and composition & 9,529 & 12,273 \\
+    \hline
+  \end{tabular}
+  \caption{Aggregate throughput in spectra per second after the transport
+    optimizations. The original implementation produced 384 spectra per
+    second on the repeated saved sample.}
+  \label{tab:optimized-throughput}
+\end{table}
+
+Accuracy is measured as
+\(\sum_j|s_j-s_j^{\mathrm{ref}}|/\sum_j s_j^{\mathrm{ref}}\).
+The saved sample differed from the 0.25 keV incident-step reference by
+0.16\% across the full spectrum. Over 16 candidates with thickness and
+composition perturbed by up to 10\%, the median and maximum differences
+were 0.36\% and 0.98\%. The Al-only contribution above the beam energy
+had 7.4\% relative L1 difference for the saved sample, with a 0.026\%
+difference in integrated counts there. Whole-spectrum agreement can
+therefore coexist with a larger shape error in a weak reaction region.
+The appropriate step width depends on which spectral features constrain
+the fit.
+
+\section{Scope and validation}
+
+The current spectrum calculation assumes homogeneous planar layers and
+independent scattering events. It provides optional nuclear stopping,
+Gaussian Bohr, Chu, and Chu--Yang energy-loss straggling, Amsel and
+Szilagyi small-angle multiple scattering, and R33 import for elastic and
+single-branch two-body reaction data. Natural-target elastic data can
+supply a common Rutherford correction for isotope-resolved yields.
+Asymmetric straggling, gas-specific Yang coefficients, finite angular
+acceptance, and dual scattering are outside the current implementation.
+
+The native tests check analytic RBS and ERDA energies and yields, detector
+foil energy loss and cutoff, and batch correctness. The SIMNRA benchmark
+reports transport step refinement and compares the native model using matched Rutherford cross sections
+and electronic stopping tables. Its copper and NMC cases are available in
+\path{tools/simnra/ibeamsim_simnra.py}.
+
+\subsection{Complex, thick single-layer, and Si--W benchmarks}
+
+Table~\ref{tab:isim-xnra-throughput} reports throughput for three saved
+iBeamSim projects and their SIMNRA 7.04 exports. The complex sample has
+five layers totaling \(361{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\),
+including a \(300{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\) Al
+substrate. The thick simple sample has one mixed layer of
+\(350{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\). The Si--W
+sample consists of a 950-unit Si--W film with 10\% W by atomic fraction,
+an 880-unit Si--O layer, and a 30,000-unit Si substrate, irradiated by
+1.7 MeV \({}^{4}\mathrm{He}\) at a scattering angle of \(150^\circ\).
+It uses Andersen-screened Rutherford scattering and Chu straggling.
+Multiple scattering is off in both Si--W projects. The complex and thick
+single-layer benchmarks use Amsel scattering in both engines. Each instance
+used one native worker or one SIMNRA process. Each entry is the median
+of five timed rounds following warm-up. iBeamSim evaluated 128 candidates
+per instance per round, with elemental capture off. SIMNRA evaluated
+five per instance per round using its standard calculation and spectrum
+readback. Each round repeated the saved sample.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{lrrrr}
+    \hline
+     & \multicolumn{2}{c}{iBeamSim} & \multicolumn{2}{c}{SIMNRA 7.04} \\
+    Sample & 1 instance & 64 instances & 1 instance & 64 instances \\
+    \hline
+    Complex & 303 & 9,108 & 2.01 & 93.07 \\
+    Thick simple & 324 & 12,874 & 3.38 & 154.61 \\
+    Si--W & 1,630 & 57,229 & 75.44 & 1,064.05 \\
+    \hline
+  \end{tabular}
+  \caption{Aggregate throughput in spectra per second for the three saved
+    benchmark projects.}
+  \label{tab:isim-xnra-throughput}
+\end{table}
+
+Figures~\ref{fig:benchmark-complex}, \ref{fig:benchmark-thick-simple},
+and~\ref{fig:benchmark-si-w}
+compare fresh iBeamSim calculations with the recalculated SIMNRA spectra
+stored in the corrected XNRA exports. Both plots use the common energy
+calibration. The ratio is omitted where the SIMNRA counts are below
+\(10^{-4}\) of its peak channel. The original iBeamSim projects and
+the SIMNRA exports use different cross-section schedules for the complex
+and thick single-layer samples. The exports use the natural Si table in
+its overlapping energy range and Rutherford for Al from 783 to 899 keV.
+The Si--W case uses screened Rutherford throughout in both engines.
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth]{simnra_benchmark_complex.pdf}
+  \caption{Complex sample. The upper panel compares expected counts per
+    channel and the lower panel shows the iBeamSim-to-SIMNRA ratio.}
+  \label{fig:benchmark-complex}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth]{simnra_benchmark_thick_simple.pdf}
+  \caption{Thick single-layer sample. The upper panel compares expected
+    counts per channel and the lower panel shows the iBeamSim-to-SIMNRA ratio.}
+  \label{fig:benchmark-thick-simple}
+\end{figure}
+
+\begin{figure}[p]
+  \centering
+  \includegraphics[width=\linewidth]{Si_W.pdf}
+  \caption{Si--W sample with multiple scattering off in both engines.
+    The upper panel compares expected counts per channel and the lower
+    panel shows the iBeamSim-to-SIMNRA ratio.}
+  \label{fig:benchmark-si-w}
+\end{figure}
+
+\subsection{Cross-section range truncation near the beam energy}
+\label{sec:beam-energy-window-truncation}
+
+The \path{isim/batt.isim} comparison used a \(2900\ \mathrm{keV}\) proton beam
+with zero initial energy spread and a scattering angle of \(147^\circ\).
+The first layer was approximately \(212\times10^{15}\ \mathrm{atoms\,cm^{-2}}\)
+thick and 71.5\% oxygen by atomic fraction. Both engines used Gaussian
+Chu--Yang straggling for the main comparison, with multiple scattering
+disabled. The oxygen-dominated peak lies near channel 812, and the lithium
+feature lies near channels 2738--2742.
+
+SIMNRA 7.04 in \emph{Accurate} mode averages the cross section over the
+incident-energy distribution and uses cross-section-dependent moments of
+the scattered-particle energy~\cite[Sec.~4.4]{simnra}. For an incident-energy
+density \(p(E\mid x)\) at collision depth \(x\), the mean cross section for
+channel \(r\) is
+\begin{equation}
+  \overline{\sigma}_r(x)=\int p(E\mid x)\,
+    \frac{\mathrm{d}\sigma_r}{\mathrm{d}\Omega}(E,\theta)\,\mathrm{d}E .
+\end{equation}
+In the original XNRA export the selected \({}^{16}\mathrm{O}(p,p)\)
+R33 interval ended at \(2900\ \mathrm{keV}\), although the source table
+contained higher-energy data. After shallow transport, a Gaussian
+approximation centered just below the beam energy has a tail above that
+selection boundary. The original SIMNRA calculation suppressed the oxygen
+peak when evaluating the cross section across that boundary. In the
+iBeamSim calculation, the incident brick determines the sampled energy
+interval for the cross section, and the propagated variance determines
+the broadening of the outgoing signal. The variance therefore does not
+cause an integral over the upper R33 boundary in this case.
+
+Table~\ref{tab:batt-cross-section-window} gives the relative channel
+difference, \(100\sum_{j\in R}|s^{\mathrm{iBeamSim}}_j-s^{\mathrm{SIMNRA}}_j|
+/\sum_{j\in R}s^{\mathrm{SIMNRA}}_j\), over the inclusive channel set \(R\).
+With straggling enabled, forcing \(2\ \mathrm{keV}\) steps for both incident
+and outgoing particles in both engines left the oxygen discrepancy largely
+intact. Extending only the oxygen interval in SIMNRA to
+\(3000\ \mathrm{keV}\), within the original R33 data, lowered the maximum
+absolute discrepancy in channels 800--900 from 386 to 10.2 counts per channel.
+The beam energy stayed at \(2900\ \mathrm{keV}\). Selecting the SIMNRA
+\emph{Fast} cross-section treatment gave a similar oxygen result while
+retaining Chu--Yang broadening. Turning off iBeamSim's additional nuclear
+variance changed the oxygen region by less than one count per channel.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{lrr}
+    \hline
+    Calculation & Channels 800--900 & Channels 2700--2780 \\
+    \hline
+    Straggling off, adaptive transport & \(0.24\%\) & \(4.66\%\) \\
+    Chu--Yang, adaptive transport, original ranges & \(4.68\%\) & \(6.33\%\) \\
+    Chu--Yang, fixed \(2\ \mathrm{keV}\), original ranges & \(4.64\%\) & \(5.02\%\) \\
+    Chu--Yang, adaptive, SIMNRA oxygen range extended & \(0.46\%\) & \(6.52\%\) \\
+    Chu--Yang, adaptive, SIMNRA lithium range extended & \(4.68\%\) & \(5.77\%\) \\
+    \hline
+  \end{tabular}
+  \caption{Relative \(L^1\) difference between iBeamSim and SIMNRA 7.04 for
+    \texttt{batt.isim}. The last two rows each extend one SIMNRA R33 selection
+    from 2900 to \(3000\ \mathrm{keV}\), leaving the iBeamSim prediction fixed.}
+  \label{tab:batt-cross-section-window}
+\end{table}
+
+The oxygen result isolates a range-boundary artifact in this SIMNRA setup.
+The thin surface layer makes that feature particularly sensitive because
+its shallow collisions occur close to the incident beam energy. Extending
+the \({}^{7}\mathrm{Li}(p,\alpha)\) interval gives a smaller improvement, and
+a residual of about nine counts per channel remains around the lithium
+edge. Both calculations still disagree with parts of the measured spectrum.
+These results support checking the cross-section support separately from
+the straggling law and step width. For a monoenergetic beam undergoing
+energy loss, the physical incident-energy distribution is bounded above
+by the entrance energy. A future cross-section average in iBeamSim should
+respect that support and apply the configured channel fallback rules
+where tabulated coverage ends.
+
+\begin{thebibliography}{1}
+\bibitem{simnra}
+M.~Mayer.
+\emph{SIMNRA User's Guide}, chapter 4.
+\href{https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf}{Max Planck Institute for Plasma Physics}.
+\end{thebibliography}
+
+\end{document}

@@ -15,29 +15,37 @@ In a standalone consumer, add this directory with `add_subdirectory` and link
 `ibeamsim::IBeamEngine`. The engine accepts caller-owned output
 buffers for native parallel batches.
 
-`CalculationSettings::batchKernel` selects the native batch calculation.
-`automatic` uses blocks of candidates when straggling and range tables are
-enabled. `packed` forces the block calculation, and `candidate` schedules
-independent candidates. In packed mode, active incident bricks and outgoing
-particles use contiguous energy and variance buffers. Transport produces
-arrival energies and variances before the detector renders the block. The
-existing channel-based pileup runs once per finished measurement.
+Batch workers claim candidates independently and write to their assigned
+result slots. Each worker reuses its transport and detector scratch buffers.
+The engine evaluates active isotope and reaction branches for each brick
+and skips outgoing transport for zero-yield contributions. A measurement's
+channel-based pileup runs once after all its contributions are accumulated.
 
-Packed transport can reuse an integral of `G / S^3` alongside the range
-integral of `1 / S` for outgoing elastic projectiles with straggling.
-When the lookup is unavailable, the engine uses direct transport.
+Adaptive outgoing transport can reuse an integral of `G / S^3` alongside the
+range integral of `1 / S`. Reaction products use tables indexed by moving ion
+and traversed layer. Ejectiles from exothermic reactions can use a grid above
+the incident beam energy. Higher-energy branches extend the grid in 128 keV
+blocks and reuse its integrated prefix. If an extension exceeds the stopping
+data or grid limit, direct transport covers that path and the existing grid
+remains available. Elemental stopping providers build grids by mixing cached,
+immutable elemental grid blocks.
+
+The point-response lookup integrates channels within 5.5 standard
+deviations of each contribution, omitting at most about 3.8e-8 of its
+Gaussian area. Analytic evaluation and dynamic channel sizing keep their
+eight-standard-deviation extent.
 
 To benchmark five 20,000-unit NMC layers, configure the
 standalone build with `-DIBEAMSIM_BUILD_BENCHMARK=ON` and run the benchmark
 from the repository root.
 
 ```sh
-ibeamsim_batch_benchmark physics_data/stopping bohr packed 10 120 packed-counts.bin
-ibeamsim_batch_benchmark physics_data/stopping bohr candidate 10 120 candidate-counts.bin
+ibeamsim_batch_benchmark physics_data/stopping bohr adaptive 10 120 adaptive-counts.bin
+ibeamsim_batch_benchmark physics_data/stopping bohr fixed 10 120 fixed-counts.bin
 ```
 
-The benchmark accepts `none` for straggling-free spectra and `packed-direct`
-to measure the packed kernel with direct transport. It reports the channel
+The benchmark accepts `none` for straggling-free spectra and `fixed`
+for direct outgoing transport. It reports the channel
 count range and writes native float64 counts in candidate order. To use a
 fixed channel count, pass the parallel batch count and then the channel count
 as the final two arguments.
@@ -47,31 +55,154 @@ and its calibration when `CalculationSettings::channels` is zero. Set a
 positive count for a fixed acquisition window, such as a measured spectrum
 used for fitting.
 
-The project transport section sets `incident_step_kev`, `outgoing_step_kev`,
-and `cutoff_kev`. The two stepwidths are nominal energy-loss caps. The
-incident cap controls brick size, and the outgoing cap controls direct
-transport through the sample and foil. The range grid uses the outgoing
-cap with finer spacing when needed. The cutoff applies to both directions.
-In Python, `ibeamlab.ibeamsim.load_transport_settings(path, settings)`
-reads these fields and the transport method into native calculation
-settings before constructing the engine.
+## Batch results
+
+Each result owns the areal depth measured along the surface normal reached by the incident beam
+in each measurement, in units of 10^15 atoms/cm?. Read `result.probed_depths` in
+measurement order. A fully traversed sample reports its total layer thickness.
+Failed candidates have no depth or element data.
+
+Python callers can pass `save_elemental_spectra=True` to `simulate_batch`.
+C++ callers can use the batch overload taking a boolean. With capture enabled,
+`result.get_elemental_spectrum("Simulated", "Cu")` returns the Cu component when
+present. Its Python `counts` array is a read-only view that retains the result.
+The components include detector response and are on the detector channel grid
+before pileup. They sum to the pre-pileup total within floating-point precision.
+
+## Rough and porous layers
+
+Sample and foil layers accept `roughness` (Gaussian-equivalent thickness FWHM),
+`porosity_fraction` (pore volume fraction), and `pore_diameter` (diameter
+converted to areal density using the solid matrix density). Both dimensional
+values use 10^15 atoms/cm?. The nominal areal thickness counts solid atoms.
+
+For roughness, the engine averages planar spectra over a Gamma-distributed
+layer thickness. It samples 24 thickness intervals, or 50 for broad
+distributions, using each interval's conditional mean. For several rough
+layers it uses 128 stratified combinations with independent layer thicknesses.
+The reported probed depth is the mean over the sampled columns. Pileup runs
+once on the combined spectrum. The model describes rough films on a smooth
+substrate and omits local slopes, interfaces with correlated roughness, and
+multiple surface crossings at grazing angles.
+
+Porosity adds Gaussian energy variance to both paths through randomly placed,
+overlapping spherical voids. The variance uses the integrated two-point
+covariance of the solid fraction. At dilute porosity it approaches
+`3 * porosity_fraction * pore_diameter / 4` per unit of solid areal path.
+Stopping power converts path variance into energy variance. The model assumes
+small pores, paths through several pores, and independent incident and exit
+paths. Near 180 degrees the paths can be correlated, and for paths through
+only a few pores the distribution can be non-Gaussian.
+
+Adaptive outgoing transport includes porosity variance in the range integrals.
+For a single measurement with elemental stopping, roughness realizations reuse
+those tables when only the layer thicknesses vary.
+
+## Small-angle multiple scattering
+
+Select the angular width model under `[calculation.scattering]`.
+
+```toml
+[calculation.scattering]
+multiple_scattering_small_angle_model = "Amsel"
+```
+
+The other choices are `"Szilagyi"` and `"None"` (default). Both models require
+stopping data. The Amsel projected half-widths are tabulated by numerically
+inverting the Thomas?Fermi characteristic function in equations 24 and 44.
+The Szil?gyi projected widths come from `TAUFI.DAT` in the 1998 DEPTH data,
+which tabulates reduced thickness against the logarithm of the reduced FWHM.
+The engine uses element-specific reduced paths and local energies to convert
+widths to lab angles. [Amsel equation sheet](https://web.archive.org/web/20090424011341id_/http://www.mfa.kfki.hu/ms/Basic_MS_Equations.pdf)
+? [DEPTH documentation and data](https://www.kfki.hu/~ionhp/doc/prog/wdepth.htm)
+
+Both options use iBeamSim's linearized Gaussian projection to combine
+angular and path-length broadening and propagate their covariance through
+the reaction and stopping layers. This is a Gaussian approximation to the
+published angular and chord-angle combination. It uses bare light ions and
+neutral heavy-ion screening radii, central cross sections, and independent
+incident and outgoing deflections. Foil stopping propagates the width
+generated in the sample. Angular diffusion in the foil, acceptance losses,
+and non-Gaussian wings are outside this model.
+
+Scattering variance is evaluated at transported brick faces and averaged
+for the rendered interval. Ejectiles with the same charge and material path
+reuse the angular integrals. The disabled transport loop skips scattering
+calculations.
+
+## Calculation settings
+
+Version 2 projects group calculation settings into transport, stopping,
+straggling, scattering, detector response, pileup, and cross sections.
+The Python and C++ `CalculationSettings` APIs expose the same groups.
+Omitted transport keys inherit the native defaults.
+
+- `transport.cutoff_kev` defaults to 10 keV and applies to both paths.
+- `transport.incident` and `transport.outgoing` each select `adaptive` or
+  `fixed`. Adaptive nominal caps default to 12 and 32 keV, respectively.
+  The fixed energy-loss steps both default to 2 keV.
+- Adaptive incident stepping controls collision brick size from local energy
+  spread and cross-section features. Both fixed and adaptive steps render
+  each brick across its transported face interval. Cutoff crossings integrate
+  the visible fraction.
+- Adaptive outgoing transport uses range integrals where supported. The
+  range grid uses up to 128 keV nominal spacing, or one quarter of that
+  spacing when propagating straggling. Fixed outgoing transport integrates
+  directly with the specified nominal energy-loss step.
+- Select `stopping.electronic_model = "srim"` and set `stopping.srim_folder`
+  to the SRIM installation folder on Windows. Project setup generates stopping
+  cross sections for required ions and elemental targets, including the foil,
+  through SR Module in a temporary directory. The process caches generated
+  tables and the engine interpolates them in memory. Layer stopping uses
+  atomic-fraction additivity of the elemental tables.
+- File-based stopping can also use `elemental_table`, and `none` disables stopping.
+  `nuclear_model = "tabulated"` includes nuclear stopping from the provider.
+  Native callers can supply other stopping providers through the API.
+- Straggling supports `none`, `bohr`, `chu`, and `chu_yang` with a Gaussian
+  electronic energy-loss distribution. Set `straggling.nuclear_model = "bohr"`
+  to add Bohr nuclear energy-loss variance before Gaussian rendering.
+  The nuclear term uses the layer's isotope fractions and the moving ion's mass
+  on each path. The default `none` matches the current SIMNRA convention of
+  omitting the non-Gaussian nuclear tail. See
+  [SIMNRA User's Guide, §4.8.3](https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf#page=124).
+  The Chu models load their correction tables automatically. Chu–Yang
+  uses the mean of the propagated face variances for full intervals.
+- Select `lookup` or `analytic` under `detector_response.evaluation`.
+  The lookup integrates interval tails out to five standard deviations.
+  Broad responses on a linear calibration interpolate alternate channel
+  edges. Very narrow intervals use analytic convolution.
+- Pileup supports `none` and `pair_sum`. The latter requires a resolving
+  time in seconds.
+- R33 filenames are resolved under `cross_section.r33_folder`. Select
+  `none`, `lecuyer`, `andersen`, or `universal` for Rutherford screening.
+  Screening applies to analytic Rutherford yields, including R33 fallback
+  windows. File-backed yields retain the table's normalization.
+  L’Ecuyer uses Andersen for recoil detection. Universal evaluates the
+  classical scattering integral for the ZBL potential at all energies.
+  See [SIMNRA User's Guide, section 4.3.2](https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf#page=97).
+- Universal nuclear stopping, asymmetric Gaussian straggling, and dual
+  scattering are unsupported. The project reader warns and uses defaults
+  when it discards these settings.
 
 To run a project directly from Python, pass its path to
 `ibeamlab.ibeamsim.load_project("isim/template.isim")` and call
 `project.simulate()`. The loaded project also exposes its native
 `experiment`, `settings`, `simulator`, and saved `spectra`. File paths in
-the project resolve relative to the project file. Select an R33 preset with
-`calculation.cross_section.preset` and match its projectile and detector
-angle. The loader applies each selected energy interval within the file's
-coverage. Preset entries for isotopes absent from the sample are skipped.
-Natural-target averages and unresolved reaction groups require additional
-engine support.
+the project resolve relative to the project file. Invalid optional entries
+emit `ISimWarning` and are discarded. Unusable required inputs raise
+`ValueError`. Call `project.dump(path)` to write the current experiment,
+supported calculation settings, and saved spectra. File-backed paths are
+rebased to the new project's directory. R33 selections must match the
+projectile and detector angle. The loader applies each energy interval within
+the table's coverage. Natural-target averages and unresolved reaction groups
+require additional engine support.
 
 Use arrays under `calculation.cross_section.elements.<element>.isotopes.<isotope>.channels.<reaction>`
 to select several files for one reaction. Channel names use the R33
 `Reaction` notation. Each entry can set its own energy bounds. The engine
-rejects overlaps within a channel, uses the next interval at shared endpoints,
-and uses the first file's Q-value for that branch. A `file = "default_rbs"`
+uses the next interval at shared endpoints and uses the first file's Q-value
+for that branch. When two windows overlap, the project reader keeps the
+earlier selection and warns about the discarded window. A `file = "default_rbs"`
 entry supplies Rutherford within the declared elastic interval. When an
 elastic schedule includes `default_rbs`, gaps in that schedule contribute zero.
 
@@ -79,7 +210,7 @@ The repository root build embeds the same engine in iBeamLab. `IBeamEngine`
 implements the shared `ibeamcore::simulation::Simulator` interface used by
 fitting and dataset generation.
 
-The [physics reference](../../docs/ibeamsim/physics.tex) describes the equations.
+The [physics reference](../../docs/ibeamsim/ibeamsim_docs.tex) describes the equations.
 
 For R33 data, include `<ibeamsim/r33.h>` and assign an
 `ibeamsim::R33CrossSection` constructed from file paths to
@@ -95,20 +226,20 @@ starting there takes precedence. Uncovered elastic collisions use Rutherford.
 Transport steps split at coverage boundaries before the engine evaluates and
 weights each isotope's contribution. An absolute nonelastic table adds a
 two-body ejectile spectrum using the products and Q-value in its R33 header.
-Set `CalculationSettings.includeElastic` to false for reaction-only spectra.
+Set `CalculationSettings.crossSection.includeElastic` to false for reaction-only spectra.
 Each file must describe one isotope-specific reaction branch and an energy
 distribution at one lab angle. Natural-target averages, non-identity scale
 factors, unresolved product groups, and ambiguous kinematic branches require
 additional support.
 
-Set `CalculationSettings.straggling` to `bohr`, `chu`, or `chu_yang` to
-propagate Gaussian electronic energy-loss variance through the incident path,
-outgoing path, and foil. The models require a stopping-power provider and
-use direct outgoing transport to propagate the variance. For `chu`, assign
-the result of `StragglingCorrections::load_chu(CHU_CORR.DAT)` to
-`CalculationSettings::stragglingCorrections`. For `chu_yang`, use
-`StragglingCorrections::load_chu_yang(YANG_COEFF.DAT, SCOEF.95A)`.
-Python exposes the same settings and loaders in `ibeamlab.native`.
+Set `CalculationSettings.straggling.model` to `bohr`, `chu`, or
+`chu_yang` to propagate Gaussian electronic energy-loss variance through
+the incident path, outgoing path, and foil. These models require an
+electronic stopping provider. Chu and Chu–Yang load correction data from
+`physics_data/stopping` one directory above the loaded library's folder.
+For example, with `bin/ibeamlab.dll`, the tables are in the sibling
+`physics_data/stopping` directory. CMake stages the tables when the source
+data is available.
 The Chu–Yang parameterization is for solid targets. Ions heavier than helium
 require a Fermi velocity entry for each contributing target element.
 The [SIMNRA comparison script](../../tools/simnra/ibeamsim_simnra.py) takes an XNRA

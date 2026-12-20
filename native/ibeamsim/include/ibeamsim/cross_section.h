@@ -3,10 +3,15 @@
  * @brief Analytic and tabulated differential cross sections.
  */
 #include <ibeamsim/kinematics.h>
+#include <ibeamcore/simulation/result.h>
 #include <string>
 #include <vector>
 
+namespace ibeamcore { struct Species; }
+
 namespace ibeamsim {
+enum class RutherfordScreening { none, lecuyer, andersen, universal };
+
 /** @brief Collision state for one kinematic branch at the detector angle. */
 struct CrossSectionQuery {
     ReactionChannel channel;
@@ -14,7 +19,18 @@ struct CrossSectionQuery {
     double energyKeV; ///< Local projectile energy in the laboratory frame, in keV.
     double labCosine; ///< Cosine of the detected product's laboratory angle.
     KinematicSolution solution;
+    unsigned branchCount = 0; ///< Number of computed branches, or zero if unspecified.
+    RutherfordScreening screening = RutherfordScreening::none; ///< Applies to analytic Rutherford yields.
 };
+
+/** @brief Incident-energy interval that requires finer sampling. */
+struct CrossSectionStepInterval {
+    double minimumKeV, maximumKeV, stepKeV;
+    double fractionalChange = 1.;
+};
+
+using DiagnosticSeverity = ibeamcore::simulation::DiagnosticSeverity;
+using CrossSectionDiagnostic = ibeamcore::simulation::Diagnostic;
 
 /** @brief Laboratory-frame differential cross section in millibarns per steradian.
  * Each value is for the supplied kinematic branch. Implementations must support
@@ -25,20 +41,32 @@ public:
     virtual ~DifferentialCrossSection() = default;
     /** @brief Evaluate the differential cross section at the local projectile energy. */
     virtual double mb_per_sr(const CrossSectionQuery &) const = 0;
+    /** @brief Average across an incident brick. Custom providers may use the midpoint. */
+    virtual double mean_mb_per_sr(const CrossSectionQuery &query, double, double) const {
+        return mb_per_sr(query);
+    }
     /** @brief Append incoming energies where provider coverage starts or ends. */
     virtual void append_energy_boundaries(const ReactionChannel &, DetectedProduct, double,
                                           std::vector<double> &) const {}
+    /** @brief Append precomputed finer-sampling intervals for this channel. */
+    virtual void append_step_intervals(const ReactionChannel &, DetectedProduct, double,
+                                       std::vector<CrossSectionStepInterval> &) const {}
     /** @brief Append distinct tabulated nonelastic channels for a detected product and angle. */
     virtual void append_reactions(Ion, Ion, DetectedProduct, double,
                                   std::vector<ReactionChannel> &) const {}
+    virtual bool has_reaction_coverage(Ion, Ion, DetectedProduct, double, double, double) const;
+    virtual void append_diagnostics(Ion, const ibeamcore::Species &, DetectedProduct, double,
+                                    double, double, std::vector<CrossSectionDiagnostic> &) const {}
+    virtual bool has_approximations() const noexcept { return false; }
     /** @brief Identify the model or source dataset used to produce the result. */
     virtual std::string provenance() const = 0;
 };
 
-/** @brief Unscreened Rutherford cross section with branch-specific lab conversion. */
+/** @brief Rutherford cross section with optional screening and branch-specific lab conversion. */
 class IBEAMLAB_API RutherfordCrossSection final : public DifferentialCrossSection {
 public:
     double mb_per_sr(const CrossSectionQuery &) const override;
+    double mean_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV) const override;
     std::string provenance() const override;
 };
 
@@ -48,7 +76,7 @@ struct CrossSectionPoint {
     double mbPerSr; ///< Table value, or a dimensionless ratio when requested.
 };
 
-enum class CrossSectionUnits { mb_per_sr, rutherford_ratio };
+enum class CrossSectionUnits { mb_per_sr, rutherford_ratio, total_isotropic_cm };
 
 /** @brief Linearly interpolated differential data for a fixed channel and lab angle.
  *
@@ -63,12 +91,20 @@ public:
                          std::vector<CrossSectionPoint>, std::string source,
                          CrossSectionUnits units = CrossSectionUnits::mb_per_sr);
     double mb_per_sr(const CrossSectionQuery &) const override;
+    double mean_mb_per_sr(const CrossSectionQuery &, double lowerKeV, double upperKeV) const override;
+    double tabulated_value(double energyKeV) const;
     std::string provenance() const override;
+    void append_step_intervals(const ReactionChannel &, DetectedProduct, double,
+                               std::vector<CrossSectionStepInterval> &) const override;
 private:
     ReactionChannel channel_;
     DetectedProduct detected_;
     double cosine_;
     std::vector<CrossSectionPoint> points_;
+    std::vector<CrossSectionStepInterval> stepIntervals_;
+    std::vector<double> cumulativeArea_;
+    double area_to(double) const;
+    double segment_area(double low, double high, double value, double slope) const;
     std::string source_;
     CrossSectionUnits units_;
 };

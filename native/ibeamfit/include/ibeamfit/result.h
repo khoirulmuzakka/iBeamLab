@@ -14,6 +14,7 @@ struct Contribution {
 struct Progress {
     std::size_t evaluations = 0, invalid = 0;
     double best_cost = std::numeric_limits<double>::infinity();
+    std::size_t spectra = 0; ///< Nonempty spectra returned by successful predictions.
 };
 /** @brief Best evaluated physical solution, retained even after cancellation.
  * coordinates are optimizer coordinates; named parameter_values are physical.

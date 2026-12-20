@@ -1,3 +1,4 @@
+#include "physics_data.h"
 #include <ibeamsim/straggling.h>
 #include <ibeamcore/isotopes.h>
 
@@ -8,7 +9,44 @@
 #include <sstream>
 #include <stdexcept>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
 namespace ibeamsim {
+std::filesystem::path detail::internal_stopping_directory() {
+    static int moduleAnchor;
+#ifdef _WIN32
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&moduleAnchor), &module)) {
+        std::wstring name(32768, L'\0');
+        const auto length = GetModuleFileNameW(module, name.data(), static_cast<DWORD>(name.size()));
+        if (length == 0 || length == name.size())
+            throw std::runtime_error("cannot resolve the iBeamSim library path");
+        name.resize(length);
+        const auto installed = std::filesystem::path(name).parent_path().parent_path() / "physics_data" / "stopping";
+        if (module != GetModuleHandleW(nullptr) || std::filesystem::is_directory(installed))
+            return installed;
+    }
+#else
+    Dl_info module{};
+    if (dladdr(&moduleAnchor, &module) && module.dli_fname) {
+        const std::filesystem::path library(module.dli_fname);
+        const auto name = library.filename().string();
+        if (name.ends_with(".so") || name.find(".so.") != std::string::npos || name.ends_with(".dylib"))
+            return std::filesystem::absolute(library).parent_path().parent_path() / "physics_data" / "stopping";
+    }
+#endif
+    // A standalone static archive has no loaded library path at runtime.
+    return std::filesystem::path(IBEAMSIM_BUILD_PHYSICS_DATA) / "stopping";
+}
+
 namespace {
 std::ifstream open_table(const std::filesystem::path &path) {
     std::ifstream input(path);
@@ -152,6 +190,23 @@ StragglingCorrections StragglingCorrections::load_chu_yang(const std::filesystem
         std::none_of(data.elements_.begin(), data.elements_.end(), [](const Element &e) { return e.fermiVelocity > 0; }))
         throw std::invalid_argument("missing Chu–Yang data in " + data.source_);
     return data;
+}
+
+std::shared_ptr<const StragglingCorrections> StragglingCorrections::load_internal(StragglingModel model) {
+    if (model == StragglingModel::chu) {
+        static const auto data = std::make_shared<const StragglingCorrections>(
+            load_chu(detail::internal_stopping_directory() / "CHU_CORR.DAT"));
+        return data;
+    }
+    if (model == StragglingModel::chu_yang) {
+        static const auto data = [] {
+            const auto directory = detail::internal_stopping_directory();
+            return std::make_shared<const StragglingCorrections>(
+                load_chu_yang(directory / "YANG_COEFF.DAT", directory / "SCOEF.95A"));
+        }();
+        return data;
+    }
+    throw std::invalid_argument("the selected straggling model has no correction tables");
 }
 
 double StragglingCorrections::factor(Ion particle, int targetZ, double energyKeV) const {

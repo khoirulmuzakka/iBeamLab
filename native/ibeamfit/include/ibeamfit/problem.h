@@ -38,6 +38,7 @@ struct Composition {
 struct Region {
     std::size_t start = 0, stop = 0;
     double weight = 1;
+    std::optional<Loss> loss; ///< Override the problem-wide loss for this region.
 };
 /** @brief Per-measurement objective weight and disjoint channel selections. */
 struct Selection {

@@ -8,6 +8,7 @@
 #include <simnra/simulator.h>
 #include <ibeamsim/r33.h>
 #include <ibeamsim/engine.h>
+#include <ibeamsim/srim.h>
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -634,6 +635,11 @@ failure : Failure or None
         .def(py::init<>())
         FIELD(ibeamcore::simulation::Result, spectra)
         FIELD(ibeamcore::simulation::Result, failure)
+        .def_readonly("diagnostics",&ibeamcore::simulation::Result::diagnostics)
+        .def_readonly("probed_depths", &ibeamcore::simulation::Result::probed_depths,
+                      "Normal areal depth in 10^15 atoms/cm^2 for each measurement, in spectra order.")
+        .def("get_elemental_spectrum", &ibeamcore::simulation::Result::get_elemental_spectrum,
+             py::return_value_policy::reference_internal, py::arg("measurement"), py::arg("element"))
         .def_property_readonly("elemental_spectra", [](py::object owner) {
             py::list spectra;
             for (const auto &s : owner.cast<const ibeamcore::simulation::Result &>().elemental_spectra)
@@ -738,6 +744,9 @@ reuse_target_topology : bool, default=True
         .value("bohr", ibeamsim::StragglingModel::bohr)
         .value("chu", ibeamsim::StragglingModel::chu)
         .value("chu_yang", ibeamsim::StragglingModel::chu_yang);
+    py::enum_<ibeamsim::NuclearStragglingModel>(m, "NuclearStragglingModel")
+        .value("none", ibeamsim::NuclearStragglingModel::none)
+        .value("bohr", ibeamsim::NuclearStragglingModel::bohr);
     py::class_<ibeamsim::StragglingCorrections, std::shared_ptr<ibeamsim::StragglingCorrections>>(
         m, "StragglingCorrections")
         .def_static("load_chu", &ibeamsim::StragglingCorrections::load_chu, py::arg("chu_table"))
@@ -764,7 +773,8 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::R33Selection, minimumKeV) FIELD(ibeamsim::R33Selection, maximumKeV)
         FIELD(ibeamsim::R33Selection, projectile) FIELD(ibeamsim::R33Selection, target)
         FIELD(ibeamsim::R33Selection, labAngleDegrees) FIELD(ibeamsim::R33Selection, elastic)
-        FIELD(ibeamsim::R33Selection, reaction);
+        FIELD(ibeamsim::R33Selection, reaction) FIELD(ibeamsim::R33Selection, useDetectorAngle)
+        FIELD(ibeamsim::R33Selection, assumeIsotropicCM);
     py::class_<ibeamsim::R33CrossSection, ibeamsim::DifferentialCrossSection,
                std::shared_ptr<ibeamsim::R33CrossSection>>(m, "R33CrossSection")
         .def(py::init<const std::vector<std::filesystem::path> &>(), py::arg("files"),
@@ -784,6 +794,20 @@ reuse_target_topology : bool, default=True
         .def(py::init<ibeamsim::Ion, std::string, std::vector<ibeamsim::StoppingPoint>>());
     py::class_<ibeamsim::StoppingPowerProvider, std::shared_ptr<ibeamsim::StoppingPowerProvider>>(
         m, "StoppingPowerProvider");
+    py::enum_<ibeamsim::PublishedStoppingModel>(m,"PublishedStoppingModel")
+        .value("andersen_ziegler",ibeamsim::PublishedStoppingModel::andersen_ziegler)
+        .value("ziegler_biersack",ibeamsim::PublishedStoppingModel::ziegler_biersack)
+        .value("zb_kkk",ibeamsim::PublishedStoppingModel::zb_kkk);
+    m.def("published_stopping_power",[](ibeamsim::PublishedStoppingModel model) {
+        return std::const_pointer_cast<ibeamsim::StoppingPowerProvider>(ibeamsim::published_stopping_power(model));
+    });
+    m.def("srim_stopping_power",[](const std::filesystem::path &installation,
+                                    const ibeamcore::Experiment &experiment,
+                                    const ibeamsim::CalculationSettings &settings, double maximumBeamEnergy) {
+        return std::const_pointer_cast<ibeamsim::StoppingPowerProvider>(
+            ibeamsim::srim_stopping_power(installation,experiment,settings,maximumBeamEnergy));
+    },py::arg("installation"),py::arg("experiment"),py::arg("settings"),
+        py::arg("maximum_beam_energy_kev")=0.,py::call_guard<py::gil_scoped_release>());
     py::class_<ibeamsim::ElementalStoppingPower, ibeamsim::StoppingPowerProvider,
                std::shared_ptr<ibeamsim::ElementalStoppingPower>>(m, "ElementalStoppingPower")
         .def(py::init<std::vector<ibeamsim::ElementStoppingTable>, std::string>());
@@ -795,6 +819,81 @@ reuse_target_topology : bool, default=True
         .def(py::init<std::vector<ibeamsim::CompoundStoppingTable>, std::string,
                       std::shared_ptr<const ibeamsim::StoppingPowerProvider>>(),
              py::arg("tables"), py::arg("source"), py::arg("fallback") = nullptr);
+    py::enum_<ibeamsim::StepMode>(m, "StepMode")
+        .value("adaptive", ibeamsim::StepMode::adaptive)
+        .value("fixed", ibeamsim::StepMode::fixed);
+    py::enum_<ibeamsim::NuclearStoppingModel>(m, "NuclearStoppingModel")
+        .value("none", ibeamsim::NuclearStoppingModel::none)
+        .value("tabulated", ibeamsim::NuclearStoppingModel::tabulated)
+        .value("universal", ibeamsim::NuclearStoppingModel::universal);
+    py::enum_<ibeamsim::StragglingDistribution>(m, "StragglingDistribution")
+        .value("gaussian", ibeamsim::StragglingDistribution::gaussian)
+        .value("asymmetric_gaussian", ibeamsim::StragglingDistribution::asymmetric_gaussian);
+    py::enum_<ibeamsim::GaussianEvaluation>(m, "GaussianEvaluation")
+        .value("lookup", ibeamsim::GaussianEvaluation::lookup)
+        .value("analytic", ibeamsim::GaussianEvaluation::analytic);
+    py::enum_<ibeamsim::RutherfordScreening>(m, "RutherfordScreening")
+        .value("none", ibeamsim::RutherfordScreening::none)
+        .value("lecuyer", ibeamsim::RutherfordScreening::lecuyer)
+        .value("andersen", ibeamsim::RutherfordScreening::andersen)
+        .value("universal", ibeamsim::RutherfordScreening::universal);
+    py::class_<ibeamsim::StepSettings>(m, "StepSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::StepSettings, mode)
+        FIELD(ibeamsim::StepSettings, adaptiveMaxEnergyLossKeV)
+        FIELD(ibeamsim::StepSettings, fixedEnergyLossKeV);
+    py::class_<ibeamsim::TransportSettings>(m, "TransportSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::TransportSettings, cutoffKeV)
+        FIELD(ibeamsim::TransportSettings, incident)
+        FIELD(ibeamsim::TransportSettings, outgoing);
+    py::class_<ibeamsim::StoppingSettings>(m, "StoppingSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::StoppingSettings, nuclear)
+        .def_property("electronic",
+            [](const ibeamsim::StoppingSettings &settings) {
+                return std::const_pointer_cast<ibeamsim::StoppingPowerProvider>(settings.electronic);
+            },
+            [](ibeamsim::StoppingSettings &settings, std::shared_ptr<ibeamsim::StoppingPowerProvider> value) {
+                settings.electronic = std::move(value);
+            });
+    py::class_<ibeamsim::StragglingSettings>(m, "StragglingSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::StragglingSettings, model)
+        FIELD(ibeamsim::StragglingSettings, nuclearModel)
+        FIELD(ibeamsim::StragglingSettings, distribution)
+        .def_property("corrections",
+            [](const ibeamsim::StragglingSettings &settings) {
+                return std::const_pointer_cast<ibeamsim::StragglingCorrections>(settings.corrections);
+            },
+            [](ibeamsim::StragglingSettings &settings, std::shared_ptr<ibeamsim::StragglingCorrections> value) {
+                settings.corrections = std::move(value);
+            });
+    py::enum_<ibeamsim::SmallAngleScatteringModel>(m, "SmallAngleScatteringModel")
+        .value("none", ibeamsim::SmallAngleScatteringModel::none)
+        .value("amsel", ibeamsim::SmallAngleScatteringModel::amsel)
+        .value("szilagyi", ibeamsim::SmallAngleScatteringModel::szilagyi);
+    py::class_<ibeamsim::ScatteringSettings>(m, "ScatteringSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::ScatteringSettings, smallAngleModel)
+        FIELD(ibeamsim::ScatteringSettings, dual);
+    py::class_<ibeamsim::DetectorResponseSettings>(m, "DetectorResponseSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::DetectorResponseSettings, evaluation);
+    py::class_<ibeamsim::PileupSettings>(m, "PileupSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::PileupSettings, resolvingTimeS);
+    py::class_<ibeamsim::CrossSectionSettings>(m, "CrossSectionSettings")
+        .def(py::init<>())
+        FIELD(ibeamsim::CrossSectionSettings, rutherfordScreening)
+        FIELD(ibeamsim::CrossSectionSettings, includeElastic)
+        .def_property("provider",
+            [](const ibeamsim::CrossSectionSettings &settings) {
+                return std::const_pointer_cast<ibeamsim::DifferentialCrossSection>(settings.provider);
+            },
+            [](ibeamsim::CrossSectionSettings &settings, std::shared_ptr<ibeamsim::DifferentialCrossSection> value) {
+                settings.provider = std::move(value);
+            });
     py::class_<ibeamsim::MeasurementCalculation>(m, "MeasurementCalculation")
         .def(py::init<>()) FIELD(ibeamsim::MeasurementCalculation, measurement)
             FIELD(ibeamsim::MeasurementCalculation, detected)
@@ -809,43 +908,36 @@ reuse_target_topology : bool, default=True
                 settings.crossSection = std::move(provider);
             });
     py::class_<ibeamsim::CalculationSettings>(m, "CalculationSettings")
-        .def(py::init<>()) FIELD(ibeamsim::CalculationSettings, measurements)
-            FIELD(ibeamsim::CalculationSettings, channels)
-                FIELD(ibeamsim::CalculationSettings, cutoffKeV)
-                    FIELD(ibeamsim::CalculationSettings, incidentStepKeV)
-                    FIELD(ibeamsim::CalculationSettings, outgoingStepKeV)
-                        FIELD(ibeamsim::CalculationSettings, nuclearStopping)
-                            FIELD(ibeamsim::CalculationSettings, useRangeTransport)
-                                FIELD(ibeamsim::CalculationSettings, useGaussianLookup)
+        .def(py::init<>())
+        FIELD(ibeamsim::CalculationSettings, measurements)
+        FIELD(ibeamsim::CalculationSettings, channels)
+        FIELD(ibeamsim::CalculationSettings, requireCrossSectionCoverage)
+        FIELD(ibeamsim::CalculationSettings, transport)
+        FIELD(ibeamsim::CalculationSettings, stopping)
         FIELD(ibeamsim::CalculationSettings, straggling)
-        .def_property("stragglingCorrections",
-            [](const ibeamsim::CalculationSettings &settings) {
-                return std::const_pointer_cast<ibeamsim::StragglingCorrections>(settings.stragglingCorrections);
-            },
-            [](ibeamsim::CalculationSettings &settings,
-               std::shared_ptr<ibeamsim::StragglingCorrections> corrections) {
-                settings.stragglingCorrections = std::move(corrections);
-            })
-        FIELD(ibeamsim::CalculationSettings, includeElastic)
-        .def_property("crossSection",
-            [](const ibeamsim::CalculationSettings &settings) {
-                return std::const_pointer_cast<ibeamsim::DifferentialCrossSection>(settings.crossSection);
-            },
-            [](ibeamsim::CalculationSettings &settings,
-               std::shared_ptr<ibeamsim::DifferentialCrossSection> provider) {
-                settings.crossSection = std::move(provider);
-            }, "Default differential cross section shared by single and batch simulations.")
-        .def_property("stopping",
-            [](const ibeamsim::CalculationSettings &settings) {
-                return std::const_pointer_cast<ibeamsim::StoppingPowerProvider>(settings.stopping);
-            },
-            [](ibeamsim::CalculationSettings &settings,
-               std::shared_ptr<ibeamsim::StoppingPowerProvider> stopping) {
-                settings.stopping = std::move(stopping);
-            });
+        FIELD(ibeamsim::CalculationSettings, scattering)
+        FIELD(ibeamsim::CalculationSettings, detectorResponse)
+        FIELD(ibeamsim::CalculationSettings, pileup)
+        FIELD(ibeamsim::CalculationSettings, crossSection);
     py::class_<ibeamsim::BatchExecutor, std::shared_ptr<ibeamsim::BatchExecutor>>(m, "BatchExecutor")
         .def(py::init<std::size_t>(), py::arg("workers"));
+    py::enum_<ibeamsim::DiagnosticSeverity>(m, "CrossSectionDiagnosticSeverity")
+        .value("information", ibeamsim::DiagnosticSeverity::information)
+        .value("warning", ibeamsim::DiagnosticSeverity::warning)
+        .value("error", ibeamsim::DiagnosticSeverity::error);
+    py::class_<ibeamsim::CrossSectionDiagnostic>(m, "CrossSectionDiagnostic")
+        .def_readonly("severity", &ibeamsim::CrossSectionDiagnostic::severity)
+        .def_readonly("code", &ibeamsim::CrossSectionDiagnostic::code)
+        .def_readonly("message", &ibeamsim::CrossSectionDiagnostic::message);
     py::class_<ibeamsim::IBeamEngine, ibeamcore::simulation::Simulator>(m, "IBeamSimulator")
+        .def("preflight", &ibeamsim::IBeamEngine::preflight, py::arg("experiment"),
+             "Return native cross-section coverage diagnostics and approximation warnings.")
+        .def("simulate_batch", [](ibeamsim::IBeamEngine &s,
+             const std::vector<ibeamcore::Experiment> &inputs, bool saveElemental) {
+            py::gil_scoped_release release;
+            return s.simulate_batch(inputs, saveElemental);
+        }, py::arg("inputs"), py::arg("save_elemental_spectra") = false,
+           "Return ordered owning results with optional pre-pileup elemental spectra.")
         .def(py::init<ibeamsim::CalculationSettings, std::size_t,
                       std::shared_ptr<ibeamsim::BatchExecutor>>(),
              py::arg("settings"), py::arg("batch_workers") = 1, py::arg("executor") = nullptr);

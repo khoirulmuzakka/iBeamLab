@@ -74,7 +74,8 @@ void bind_fitting(py::module_ &m) {
              py::arg("weight") = 1.)
         .def_readwrite("start", &f::Region::start)
         .def_readwrite("stop", &f::Region::stop)
-        .def_readwrite("weight", &f::Region::weight);
+        .def_readwrite("weight", &f::Region::weight)
+        .def_readwrite("loss", &f::Region::loss);
     py::class_<f::Selection>(m, "FitSelection")
         .def(py::init<>())
         .def_readwrite("measurement", &f::Selection::measurement)
@@ -120,6 +121,7 @@ void bind_fitting(py::module_ &m) {
     py::class_<f::Progress>(m, "FitProgress")
         .def_readonly("evaluations", &f::Progress::evaluations)
         .def_readonly("invalid", &f::Progress::invalid)
+        .def_readonly("spectra", &f::Progress::spectra)
         .def_readonly("best_cost", &f::Progress::best_cost);
     py::class_<f::Result>(m, "FitResult", "Best evaluated experiment and its matching prediction.")
         .def_readonly("experiment", &f::Result::experiment)

@@ -1257,6 +1257,7 @@ class FitRegion:
     start: int
     stop: int
     weight: float
+    loss: FitLoss | None
     def __init__(self, start: int, stop: int, weight: float = 1.) -> None: ...
 
 class FitSelection:
@@ -1317,6 +1318,7 @@ class FitProgress:
     evaluations: int
     invalid: int
     best_cost: float
+    spectra: int
 
 class FitResult:
     """Best completed physical experiment and its corresponding prediction."""

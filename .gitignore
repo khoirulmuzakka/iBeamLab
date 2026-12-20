@@ -3,6 +3,7 @@
 # CMake and native build trees
 /build/
 /build-*/
+/build_old/
 /native/build*/
 /cmake-build-*/
 /out/
@@ -140,6 +141,17 @@ events.out.tfevents.*
 *.swp
 *.swo
 *~
+
+# iBeamSim LaTeX intermediates and local SIMNRA references
+/docs/ibeamsim/*.aux
+/docs/ibeamsim/*.out
+/docs/ibeamsim/*.synctex.gz
+/Simnra-Users-Guide.pdf
+/simnra_8.0.pdf
+
+# Local stopping-power and cross-section data
+/physics_data/
+
 examples/datasets*
 /examples/DataGeneration/datasets/
 /examples/DataGeneration/test_generalization_layers/layers_*/

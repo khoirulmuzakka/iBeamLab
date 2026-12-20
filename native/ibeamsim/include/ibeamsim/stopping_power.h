@@ -5,6 +5,7 @@
 #include <ibeamsim/kinematics.h>
 #include <ibeamcore/sample.h>
 #include <memory>
+#include <span>
 #include <string>
 
 namespace ibeamsim {
@@ -26,8 +27,16 @@ public:
      * @throws std::out_of_range Missing coverage for the ion, material, or energy.
      */
     virtual StoppingPower evaluate(Ion, const ibeamcore::Layer &, double energyKeV) const = 0;
+    /** @brief Evaluate a nondecreasing uniform energy grid into caller-owned storage. */
+    virtual void evaluate_grid(Ion, const ibeamcore::Layer &, double originKeV,
+                               double spacingKeV, std::span<StoppingPower>, std::size_t offset = 0) const;
     virtual std::string provenance() const = 0;
 };
+
+enum class PublishedStoppingModel { andersen_ziegler, ziegler_biersack, zb_kkk };
+
+/// Built-in light-ion stopping from the installed coefficient and optional KKK tables.
+IBEAMLAB_API std::shared_ptr<const StoppingPowerProvider> published_stopping_power(PublishedStoppingModel);
 
 /** @brief A tabulated energy and its stopping-power components. */
 struct StoppingPoint {
@@ -51,9 +60,13 @@ class IBEAMLAB_API ElementalStoppingPower final : public StoppingPowerProvider {
 public:
     ElementalStoppingPower(std::vector<ElementStoppingTable>, std::string source);
     StoppingPower evaluate(Ion, const ibeamcore::Layer &, double energyKeV) const override;
+    void evaluate_grid(Ion, const ibeamcore::Layer &, double originKeV,
+                       double spacingKeV, std::span<StoppingPower>, std::size_t offset = 0) const override;
     std::string provenance() const override;
 private:
+    struct GridCache;
     std::vector<ElementStoppingTable> tables_;
+    std::shared_ptr<GridCache> gridCache_;
     std::string source_;
 };
 

@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     try {
         if (argc < 7 || argc > 9)
             throw std::invalid_argument("usage: ibeamsim_batch_benchmark STOPPING_DIR none|bohr "
-                                        "candidate|packed|packed-direct WORKERS CANDIDATES COUNTS_FILE "
+                                        "adaptive|fixed WORKERS CANDIDATES COUNTS_FILE "
                                         "[PARALLEL_BATCHES] [CHANNELS]");
         const std::string mode = argv[3];
         const auto threads = std::stoul(argv[4]);
@@ -75,19 +75,12 @@ int main(int argc, char **argv) {
             throw std::invalid_argument("candidate and parallel batch counts must be positive");
         auto inputs = population(count);
         CalculationSettings settings;
-#ifdef IBEAMSIM_BASELINE
-        settings.channels = argc == 9 ? std::stoul(argv[8]) : 10000;
-#else
         settings.channels = argc == 9 ? std::stoul(argv[8]) : 0;
-#endif
-        settings.stopping = std::make_shared<ElementalStoppingPower>(load_stopping(argv[1]), "SRIM2003");
-        settings.straggling = std::string_view(argv[2]) == "bohr" ? StragglingModel::bohr : StragglingModel::none;
-#ifndef IBEAMSIM_BASELINE
-        if (mode != "candidate" && mode != "packed" && mode != "packed-direct")
-            throw std::invalid_argument("unknown batch kernel");
-        settings.batchKernel = mode == "candidate" ? BatchKernel::candidate : BatchKernel::packed;
-        settings.useRangeTransport = mode != "packed-direct";
-#endif
+        settings.stopping.electronic = std::make_shared<ElementalStoppingPower>(load_stopping(argv[1]), "SRIM2003");
+        settings.straggling.model = std::string_view(argv[2]) == "bohr" ? StragglingModel::bohr : StragglingModel::none;
+        if (mode != "adaptive" && mode != "fixed")
+            throw std::invalid_argument("unknown outgoing step mode");
+        settings.transport.outgoing.mode = mode == "fixed" ? StepMode::fixed : StepMode::adaptive;
         std::vector<std::unique_ptr<IBeamEngine>> engines;
         std::vector<std::vector<ibeamcore::simulation::Result>> batches(
             parallel, std::vector<ibeamcore::simulation::Result>(count));

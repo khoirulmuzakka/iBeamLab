@@ -1,4 +1,5 @@
 #include "spectrum_fixture.h"
+#include <future>
 #include <ibeamsim/engine.h>
 #ifdef IBEAMSIM_TEST_IBEAMLAB
 #include <ibeamfit/fit.h>
@@ -27,7 +28,7 @@ void tests() {
     measurement.detector.geometry = {};
     sim::CalculationSettings settings;
     settings.channels = 1200;
-    settings.useGaussianLookup = false;
+    settings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
     Simulator simulator(settings, 4);
     ibeamcore::simulation::Result r;
     simulator.simulate(experiment, r);
@@ -41,8 +42,101 @@ void tests() {
                             std::pow(1 - std::pow(h.massU / cu.massU, 2), 2);
     require(std::abs(total(counts) - expected) < expected * 1e-10, "RBS absolute yield");
 
+    const sim::ReactionChannel screeningChannel{h, cu, h, cu};
+    sim::CrossSectionQuery screeningQuery{screeningChannel, sim::DetectedProduct::first, 500., -1.,
+        sim::two_body(screeningChannel, sim::DetectedProduct::first, 500., -1.).values[0]};
+    const sim::RutherfordCrossSection rutherford;
+    const double unscreened = rutherford.mb_per_sr(screeningQuery);
+    const double centerEnergy = 500. * cu.massU / (h.massU + cu.massU);
+    screeningQuery.screening = sim::RutherfordScreening::lecuyer;
+    const double lecuyer = 1. - 0.04873 * std::pow(cu.atomicNumber, 4. / 3.) / centerEnergy;
+    require(std::abs(rutherford.mb_per_sr(screeningQuery) / unscreened - lecuyer) < 1e-12,
+            "L'Ecuyer Rutherford correction");
+    screeningQuery.screening = sim::RutherfordScreening::andersen;
+    const double v = 0.04873 * cu.atomicNumber * std::sqrt(1. + std::pow(cu.atomicNumber, 2. / 3.)) / centerEnergy;
+    const double andersen = 1. / std::pow(1. + v / 2., 2);
+    require(std::abs(rutherford.mb_per_sr(screeningQuery) / unscreened - andersen) < 1e-12,
+            "Andersen Rutherford correction");
+
+    const double recoilCosine = std::sqrt(0.5);
+    auto recoilScreening = screeningQuery;
+    recoilScreening.detected = sim::DetectedProduct::second;
+    recoilScreening.labCosine = recoilCosine;
+    recoilScreening.solution = sim::two_body(screeningChannel, recoilScreening.detected, 500., recoilCosine).values[0];
+    const double andersenRecoil = rutherford.mb_per_sr(recoilScreening);
+    recoilScreening.screening = sim::RutherfordScreening::lecuyer;
+    require(rutherford.mb_per_sr(recoilScreening) == andersenRecoil, "L'Ecuyer uses Andersen for recoils");
+
+    const auto helium = sim::ion("4He"), gold = sim::ion("197Au");
+    const sim::ReactionChannel universalChannel{helium, gold, helium, gold};
+    const double angle = std::cos(165. * std::acos(-1.) / 180.);
+    sim::CrossSectionQuery universalQuery{universalChannel, sim::DetectedProduct::first, 500., angle,
+        sim::two_body(universalChannel, sim::DetectedProduct::first, 500., angle).values[0]};
+    const double goldUnscreened = rutherford.mb_per_sr(universalQuery);
+    universalQuery.screening = sim::RutherfordScreening::universal;
+    // Independent adaptive quadrature of the ZBL classical scattering integral.
+    require(std::abs(rutherford.mb_per_sr(universalQuery) / goldUnscreened - 0.95434946) < 2e-6,
+            "Universal Rutherford correction for helium on gold");
+    for (const double center : {10.5, 50.5, 500.5, 2'900.5}) {
+        const double halfWidth=center*.0125;
+        const double offset=halfWidth*std::sqrt(3./5.);
+        universalQuery.energyKeV=center-offset;
+        const double low=rutherford.mb_per_sr(universalQuery);
+        universalQuery.energyKeV=center+offset;
+        const double high=rutherford.mb_per_sr(universalQuery);
+        universalQuery.energyKeV=center;
+        const double exact=(5.*(low+high)+8.*rutherford.mb_per_sr(universalQuery))/18.;
+        const double interpolated=rutherford.mean_mb_per_sr(universalQuery,center-halfWidth,center+halfWidth);
+        require(std::abs(interpolated/exact-1.)<2e-6,"Universal screening lookup agrees with direct integration");
+    }
+
+    auto nuclearSample = experiment;
+    nuclearSample.setup.measurements[0].beam.particle = "4He";
+    auto &nuclearDetector = nuclearSample.setup.measurements[0].detector;
+    nuclearDetector.calibrationLinear = 0.1;
+    nuclearDetector.resolution = 0.;
+    nuclearSample.sample.foils = {{"RBS", {{40, 0, 0, 0, {{"C", 1, {{13, 1}}}}}}, 60}};
+    auto nuclearSettings = settings;
+    nuclearSettings.channels = 0;
+    nuclearSettings.transport.incident.mode = sim::StepMode::fixed;
+    nuclearSettings.transport.outgoing.mode = sim::StepMode::fixed;
+    nuclearSettings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
+        std::vector<sim::ElementStoppingTable>{
+            {helium, "Cu", {{0, {1, 0}}, {4000, {1, 0}}}},
+            {helium, "C", {{0, {1, 0}}, {4000, {1, 0}}}}},
+        "constant nuclear-straggling fixture");
+    const auto carbon = sim::ion("13C");
+    const double heliumK = std::pow((cu.massU - helium.massU) / (cu.massU + helium.massU), 2);
+    const auto nuclearRate = [&](sim::Ion target) {
+        return 0.00026 * std::pow(helium.atomicNumber * target.atomicNumber *
+                                 helium.massU / (helium.massU + target.massU), 2);
+    };
+    const double sampleFactor = (heliumK * heliumK + 1.) / 2.;
+    const double nuclearVariance = nuclearRate(cu) * sampleFactor + nuclearRate(carbon) * 80.;
+    const double electronicVariance = 0.00026 * 4. *
+        (cu.atomicNumber * sampleFactor + carbon.atomicNumber * 80.);
+    for (const bool electronic : {false, true}) {
+        nuclearSettings.straggling.nuclearModel = sim::NuclearStragglingModel::bohr;
+        nuclearSettings.straggling.model = electronic ? sim::StragglingModel::bohr : sim::StragglingModel::none;
+        ibeamcore::simulation::Result nuclearResult;
+        Simulator(nuclearSettings).simulate(nuclearSample, nuclearResult);
+        const auto &spectrum = nuclearResult.spectra[0].counts;
+        const double center = centroid(spectrum, nuclearDetector);
+        double variance = 0.;
+        for (std::size_t channel = 0; channel < spectrum.size(); ++channel) {
+            const double energy = nuclearDetector.calibrationOffset + channel * nuclearDetector.calibrationLinear;
+            variance += spectrum[channel] * (energy - center) * (energy - center);
+        }
+        variance /= total(spectrum);
+        const double expectedVariance = nuclearVariance + (electronic ? electronicVariance : 0.) +
+            (std::pow(1. + heliumK, 2) +
+             nuclearDetector.calibrationLinear * nuclearDetector.calibrationLinear) / 12.;
+        require(std::abs(variance - expectedVariance) < 1e-4,
+                "Bohr nuclear variance through incident, outgoing, and isotope-enriched foil paths");
+    }
+
     auto lookupSettings = settings;
-    lookupSettings.useGaussianLookup = true;
+    lookupSettings.detectorResponse.evaluation = sim::GaussianEvaluation::lookup;
     Simulator lookup(lookupSettings);
     auto broadened = experiment;
     broadened.setup.measurements[0].beam.spread = 5;
@@ -52,7 +146,6 @@ void tests() {
     simulator.simulate(broadened, exactResult);
     auto automatic = settings;
     automatic.channels = 0;
-    automatic.batchKernel = sim::BatchKernel::packed;
     Simulator automaticSimulator(automatic);
     auto lowerEnergy = broadened;
     lowerEnergy.setup.measurements[0].beam.energy -= 400;
@@ -72,6 +165,62 @@ void tests() {
                                        exactResult.spectra[0].counts[i]);
     require(detectorDifference < total(exactResult.spectra[0].counts) * 1e-6,
             "Gaussian lookup agrees with analytic detector response");
+
+    auto cutoffSample = experiment;
+    cutoffSample.sample.layers[0].thickness = 40.;
+    cutoffSample.setup.measurements[0].beam.energy = 100.;
+    auto transportSettings = settings;
+    transportSettings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
+        std::vector<sim::ElementStoppingTable>{{h, "Cu", {{0, {1, 0}}, {4000, {1, 0}}}}},
+        "constant cutoff fixture");
+    transportSettings.transport.outgoing.mode = sim::StepMode::fixed;
+    transportSettings.transport.cutoffKeV = 93.;
+    ibeamcore::simulation::Result clipped;
+    Simulator(transportSettings).simulate(cutoffSample, clipped);
+    const double visibleThickness = (k * 100. - transportSettings.transport.cutoffKeV) / (1. + k);
+    const double rutherfordFactor = expected * measurement.beam.energy * measurement.beam.energy;
+    const double expectedClipped = rutherfordFactor * (1. / (100. - visibleThickness) - 1. / 100.);
+    require(std::abs(total(clipped.spectra[0].counts) - expectedClipped) < expectedClipped * 1e-4,
+            "cutoff retains a surviving face when the brick midpoint stops");
+    transportSettings.transport.incident.mode = sim::StepMode::fixed;
+    transportSettings.transport.incident.fixedEnergyLossKeV = 5.;
+    Simulator(transportSettings).simulate(cutoffSample, clipped);
+    require(std::abs(total(clipped.spectra[0].counts) - expectedClipped) < expectedClipped * 1e-4,
+            "fixed bricks also render the surviving face interval");
+    transportSettings.transport.incident.mode = sim::StepMode::adaptive;
+
+    auto narrow = experiment;
+    narrow.sample.layers[0].thickness = 8. * 0.00011 / (1. + k);
+    narrow.setup.measurements[0].beam.energy = 1000.;
+    auto &narrowDetector = narrow.setup.measurements[0].detector;
+    narrowDetector.resolution = 2.3548200450309493;
+    narrowDetector.calibrationLinear = 1.;
+    narrowDetector.calibrationOffset = k * 1000. + 5. - 10.5 - 0.000055;
+    transportSettings.channels = 32;
+    transportSettings.transport.cutoffKeV = 1.;
+    ibeamcore::simulation::Result exactTail, lookupTail;
+    Simulator(transportSettings).simulate(narrow, exactTail);
+    transportSettings.detectorResponse.evaluation = sim::GaussianEvaluation::lookup;
+    Simulator(transportSettings).simulate(narrow, lookupTail);
+    double tailDifference = 0.;
+    for (std::size_t channel = 0; channel < exactTail.spectra[0].counts.size(); ++channel)
+        tailDifference += std::abs(lookupTail.spectra[0].counts[channel] - exactTail.spectra[0].counts[channel]);
+    require(tailDifference < total(exactTail.spectra[0].counts) * 2e-6,
+            "narrow intervals preserve their response across the lookup tail boundary");
+
+    transportSettings.channels = 1200;
+    transportSettings.straggling.model = sim::StragglingModel::bohr;
+    transportSettings.transport.outgoing.mode = sim::StepMode::adaptive;
+    auto thick = experiment;
+    thick.sample.layers[0].thickness = 1000.;
+    Simulator packedTransport(transportSettings);
+    const std::array transportBatch{thick, thick, thick};
+    const auto packedResults = packedTransport.simulate_batch(transportBatch);
+    ibeamcore::simulation::Result singleTransport;
+    packedTransport.simulate(thick, singleTransport);
+    for (const auto &result : packedResults)
+        require(!result.failure && result.spectra[0].counts == singleTransport.spectra[0].counts,
+                "Bohr transport agrees across batch calls, single calls, and a warmed range cache");
 
     sim::CalculationSettings pileup = settings;
     pileup.measurements = {{"RBS", sim::DetectedProduct::first, {}, 1e-6}};
@@ -155,12 +304,12 @@ void tests() {
             "ERDA recoil energy");
 
     settings.measurements = {{"RBS", sim::DetectedProduct::second}};
-    settings.stopping = std::make_shared<sim::ElementalStoppingPower>(
+    settings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
         std::vector<sim::ElementStoppingTable>{{h, "Cu", {{0, {0, 0}}, {4000, {0, 0}}}},
             {cu, "Cu", {{0, {1, 0}}, {4000, {1, 0}}}}}, "constant fixture");
     const sim::CompoundStoppingPower compound(
         {{cu, {{"Cu", 1, {{63, 1}}}}, {{100, {2, 1}}, {200, {4, 3}}}}},
-        "compound fixture", settings.stopping);
+        "compound fixture", settings.stopping.electronic);
     const auto atMidpoint = compound.evaluate(cu, experiment.sample.layers[0], 150);
     require(atMidpoint.electronic == 3 && atMidpoint.nuclear == 2, "compound stopping interpolation");
     require(compound.evaluate(h, experiment.sample.layers[0], 150).electronic == 0,
@@ -187,15 +336,14 @@ void tests() {
 
     experiment = copper(400);
     settings.measurements.clear();
-    settings.stopping = std::make_shared<sim::ElementalStoppingPower>(
+    settings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
         std::vector<sim::ElementStoppingTable>{
             {h, "Cu", {{0, {0.5, 0}}, {4000, {0.5, 0}}}},
             {h, "Ni", {{0, {0.8, 0}}, {4000, {0.8, 0}}}},
         },
         "constant stopping fixture");
     auto stepwiseSettings = settings;
-    stepwiseSettings.useRangeTransport = false;
-    stepwiseSettings.batchKernel = sim::BatchKernel::packed;
+    stepwiseSettings.transport.outgoing.mode = sim::StepMode::fixed;
     std::vector<ibeamcore::Experiment> rangeCandidates(12, experiment);
     for (std::size_t i = 0; i < rangeCandidates.size(); ++i) {
         rangeCandidates[i].setup.measurements[0].beam.energy += static_cast<double>(i);
@@ -204,7 +352,7 @@ void tests() {
     }
     Simulator parallel(stepwiseSettings, 4);
     auto rangeSettings = stepwiseSettings;
-    rangeSettings.useRangeTransport = true;
+    rangeSettings.transport.outgoing.mode = sim::StepMode::adaptive;
     Simulator reusable(rangeSettings, 4);
     Simulator serialRanges(rangeSettings);
     const auto ranged = reusable.simulate_batch(rangeCandidates);
@@ -223,27 +371,58 @@ void tests() {
     }
 
     auto stragglingSettings = rangeSettings;
-    stragglingSettings.straggling = sim::StragglingModel::bohr;
+    stragglingSettings.straggling.model = sim::StragglingModel::bohr;
+    stragglingSettings.straggling.nuclearModel = sim::NuclearStragglingModel::bohr;
     auto directStragglingSettings = stragglingSettings;
-    directStragglingSettings.useRangeTransport = false;
-    auto scalarStragglingSettings = directStragglingSettings;
-    scalarStragglingSettings.batchKernel = sim::BatchKernel::candidate;
-    Simulator scalarStraggling(scalarStragglingSettings, 4);
+    directStragglingSettings.transport.outgoing.mode = sim::StepMode::fixed;
     Simulator directStraggling(directStragglingSettings, 4);
-    Simulator packedStraggling(stragglingSettings, 4);
-    const auto scalar = scalarStraggling.simulate_batch(rangeCandidates);
+    Simulator rangedStraggling(stragglingSettings, 4);
     const auto direct = directStraggling.simulate_batch(rangeCandidates);
-    const auto packed = packedStraggling.simulate_batch(rangeCandidates);
-    for (std::size_t i = 0; i < scalar.size(); ++i) {
-        require(!scalar[i].failure && !direct[i].failure && !packed[i].failure,
-                "all straggling batch kernels complete");
-        const auto &reference = scalar[i].spectra[0].counts;
-        require(direct[i].spectra[0].counts == reference, "packed direct transport preserves scalar bins");
+    const auto withRanges = rangedStraggling.simulate_batch(rangeCandidates);
+    for (std::size_t i = 0; i < direct.size(); ++i) {
+        require(!direct[i].failure && !withRanges[i].failure,
+                "direct and range integral straggling transport complete");
+        const auto &reference = direct[i].spectra[0].counts;
         double error = 0;
         for (std::size_t j = 0; j < reference.size(); ++j)
-            error += std::abs(packed[i].spectra[0].counts[j] - reference[j]);
+            error += std::abs(withRanges[i].spectra[0].counts[j] - reference[j]);
         require(error < total(reference) * 1e-8, "range variance preserves constant stopping spectra");
     }
+
+    auto porousCandidate = experiment;
+    porousCandidate.sample.layers[0].porosityFraction = .3;
+    porousCandidate.sample.layers[0].poreDiameter = 75.;
+    ibeamcore::simulation::Result directPorous, rangedPorous;
+    directStraggling.simulate(porousCandidate, directPorous);
+    rangedStraggling.simulate(porousCandidate, rangedPorous);
+    const auto &directCounts = directPorous.spectra[0].counts;
+    const auto &rangedCounts = rangedPorous.spectra[0].counts;
+    double porousError = 0.;
+    for (std::size_t channel = 0; channel < directCounts.size(); ++channel)
+        porousError += std::abs(directCounts[channel] - rangedCounts[channel]);
+    require(porousError < total(directCounts) * 1e-8,
+            "porosity variance survives switching from direct steps to range tables");
+
+    auto scatteringSettings = rangeSettings;
+    scatteringSettings.scattering.smallAngleModel = sim::SmallAngleScatteringModel::amsel;
+    scatteringSettings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
+        std::vector<sim::ElementStoppingTable>{
+            {h, "Cu", {{0, {0.5, 0}}, {1421, {0.5, 0}}, {1424, {0.9, 0}}, {4000, {0.7, 0}}}},
+        }, "range cache scattering fixture");
+    auto warmSettings = scatteringSettings;
+    warmSettings.straggling.model = sim::StragglingModel::bohr;
+    warmSettings.transport.outgoing.adaptiveMaxEnergyLossKeV =
+        4 * scatteringSettings.transport.outgoing.adaptiveMaxEnergyLossKeV;
+    auto thickCopper = copper(2200);
+    std::async(std::launch::async, [&] {
+        Simulator scatterOnly(scatteringSettings), withBohr(warmSettings);
+        ibeamcore::simulation::Result cold, warm, repeated;
+        scatterOnly.simulate(thickCopper, cold);
+        withBohr.simulate(thickCopper, warm);
+        scatterOnly.simulate(thickCopper, repeated);
+        require(cold.spectra[0].counts == repeated.spectra[0].counts,
+                "disabling straggling drops stopping powers from the previous range table");
+    }).get();
 }
 } // namespace
 

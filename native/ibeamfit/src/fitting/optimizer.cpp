@@ -1,16 +1,37 @@
 #include <algorithm>
+#include <array>
 #include <ibeamfit/optimizer.h>
 #include <limits>
 #include <stdexcept>
-#include <arrde.h>
-#include <de.h>
+#include <minimizer.h>
 namespace ibeamfit {
+namespace {
+constexpr std::array<std::string_view, 9> algorithms{
+    "ARRDE", "aCMAES", "BipopACMAES", "JADE", "LSHADE", "LBFGSB", "NelderMead", "DualAnnealing", "RDEX"
+};
+
+std::string optimizer_name(std::string_view name) {
+    const auto canonical = minion::DefaultSettings::canonicalAlgoName(std::string(name));
+    if (canonical == "DE" || std::any_of(algorithms.begin(), algorithms.end(), [&](auto candidate) {
+            return minion::DefaultSettings::canonicalAlgoName(std::string(candidate)) == canonical;
+        }))
+        return canonical;
+    throw std::invalid_argument("unsupported optimizer: " + std::string(name));
+}
+}
+
+std::span<const std::string_view> optimizer_algorithms() noexcept { return algorithms; }
+
+std::map<std::string, OptimizerSetting> optimizer_defaults(std::string_view algorithm) {
+    static const minion::DefaultSettings defaults;
+    return defaults.algoToSettingsMap.at(optimizer_name(algorithm));
+}
+
 bool arrde_available() noexcept {
     return true;
 }
 Result fit(Objective &objective, Options options, ProgressCallback callback) {
-    if (options.algorithm != "ARRDE" && options.algorithm != "DE")
-        throw std::invalid_argument("unsupported optimizer: " + options.algorithm);
+    const auto algorithm = optimizer_name(options.algorithm);
     for (const auto &row : options.initial_guesses) {
         if (row.size() != objective.dimension())
             throw std::invalid_argument("initial guess dimension differs");
@@ -74,18 +95,10 @@ Result fit(Objective &objective, Options options, ProgressCallback callback) {
     if (options.population_size)
         settings["population_size"] = int(options.population_size);
     auto callback_function = [&](minion::MinionResult *) { return report(); };
-    minion::MinionResult result;
-    if (options.algorithm == "DE") {
-        minion::Differential_Evolution solver(
-            function, bounds, initial, nullptr, callback_function,
-            options.max_evaluations - objective.progress().evaluations, options.seed, settings);
-        result = solver.optimize();
-    } else {
-        minion::ARRDE solver(function, bounds, initial, nullptr, callback_function,
-                             options.max_evaluations - objective.progress().evaluations,
-                             options.seed, settings);
-        result = solver.optimize();
-    }
+    minion::Minimizer solver(function, bounds, initial, nullptr, callback_function, algorithm,
+                            options.max_evaluations - objective.progress().evaluations,
+                            options.seed, settings);
+    const auto result = solver();
     if (options.record_history &&
         (history.empty() || history.back().evaluations != objective.progress().evaluations))
         history.push_back(objective.progress());

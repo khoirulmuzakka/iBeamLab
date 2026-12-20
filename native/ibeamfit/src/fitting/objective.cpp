@@ -147,6 +147,7 @@ struct Objective::Impl {
     struct Score {
         std::vector<std::size_t> channels;
         ibeamcore::Counts coefficients;
+        std::vector<Loss> losses;
         std::size_t spectrum = absent;
     };
     std::vector<Scalar> scalars;
@@ -157,13 +158,12 @@ struct Objective::Impl {
     ibeamcore::Counts initial;
     std::vector<std::size_t> measurement_channels;
     std::vector<Score> scores;
-    bool fixed_denominator = false;
     std::vector<ibeamcore::Experiment> inputs;
     std::vector<ibeamcore::simulation::Result> outputs;
     std::vector<std::size_t> indices;
     Result best;
     std::atomic_bool stop = false;
-    std::size_t evaluations = 0, invalid = 0;
+    std::size_t evaluations = 0, invalid = 0, spectra = 0;
     Impl(Problem input_problem, std::shared_ptr<ibeamcore::Predictor> model)
         : problem(std::move(input_problem)), predictor(std::move(model)),
           reference{problem.profile ? problem.profile->reference_sample() : problem.initial_sample,
@@ -389,9 +389,6 @@ struct Objective::Impl {
             if (!selected.insert(s.measurement).second)
                 throw std::invalid_argument("duplicate measurement selection");
         }
-        fixed_denominator = problem.loss == Loss::DataChiSquare ||
-                            problem.loss == Loss::VarianceChiSquare ||
-                            problem.loss == Loss::Neyman || problem.loss == Loss::Mse;
         std::size_t total = 0;
         for (const auto &d : problem.data.spectra) {
             Score score;
@@ -402,17 +399,22 @@ struct Objective::Impl {
                 throw std::invalid_argument("invalid measurement weight");
             ibeamcore::Counts weights(d.counts.size(),
                                  it == problem.selections.end() || it->regions.empty() ? w : 0);
+            std::vector<Loss> losses(d.counts.size(), problem.loss);
             if (it != problem.selections.end() && !it->regions.empty()) {
                 std::vector<bool> occupied(d.counts.size());
                 for (const auto &r : it->regions) {
+                    const auto loss = r.loss.value_or(problem.loss);
                     if (r.start >= r.stop || r.stop > d.counts.size() || !std::isfinite(r.weight) ||
-                        r.weight < 0)
+                        r.weight < 0 || static_cast<int>(loss) < 0 || loss > Loss::Gaussian)
                         throw std::invalid_argument("invalid channel region");
                     for (auto j = r.start; j < r.stop; ++j) {
                         if (occupied[j] && !problem.allow_overlapping_regions)
                             throw std::invalid_argument("overlapping channel regions");
+                        if (occupied[j] && losses[j] != loss)
+                            throw std::invalid_argument("overlapping regions require the same loss");
                         occupied[j] = true;
                         weights[j] += w * r.weight;
+                        losses[j] = loss;
                     }
                 }
             }
@@ -427,20 +429,22 @@ struct Objective::Impl {
             }
             for (std::size_t j = 0; j < weights.size(); ++j)
                 if (weights[j] > 0 && (d.valid.empty() || d.valid[j])) {
-                    if (problem.loss == Loss::VarianceChiSquare) {
+                    const auto loss = losses[j];
+                    if (loss == Loss::VarianceChiSquare) {
                         if (d.variances.empty() || d.variances[j] <= 0)
                             throw std::invalid_argument(
                                 "selected channels need positive variances");
                     }
                     score.channels.push_back(j);
                     double denominator = 1;
-                    if (problem.loss == Loss::DataChiSquare)
+                    if (loss == Loss::DataChiSquare)
                         denominator = d.counts[j] + problem.data_floor;
-                    if (problem.loss == Loss::Neyman)
+                    if (loss == Loss::Neyman)
                         denominator = std::max(d.counts[j], 1.);
-                    if (problem.loss == Loss::VarianceChiSquare)
+                    if (loss == Loss::VarianceChiSquare)
                         denominator = d.variances[j];
                     score.coefficients.push_back(weights[j] / denominator);
+                    score.losses.push_back(loss);
                     ++total;
                 }
             scores.push_back(std::move(score));
@@ -532,12 +536,13 @@ struct Objective::Impl {
         return true;
     }
     double weighted_loss(const ibeamcore::MeasuredSpectrum &d, std::size_t channel, double predicted,
-                         double weight) const {
-        if (fixed_denominator) {
+                         double weight, Loss loss) const {
+        if (loss == Loss::DataChiSquare || loss == Loss::VarianceChiSquare ||
+            loss == Loss::Neyman || loss == Loss::Mse) {
             double delta = d.counts[channel] - predicted;
             return delta * delta * weight;
         }
-        return loss_value(problem.loss, d.counts[channel], predicted, 0, problem.data_floor) *
+        return loss_value(loss, d.counts[channel], predicted, 0, problem.data_floor) *
                weight;
     }
     double score(const ibeamcore::simulation::Result &r, bool compile = false) {
@@ -568,13 +573,31 @@ struct Objective::Impl {
                 const double predicted = channel < p.size() ? p[channel] : 0;
                 if (!std::isfinite(predicted) || predicted < 0)
                     throw std::runtime_error("nonphysical predicted counts");
-                measurement_cost += weighted_loss(d, channel, predicted, s.coefficients[j]);
+                measurement_cost += weighted_loss(d, channel, predicted, s.coefficients[j], s.losses[j]);
             }
-            if (measurement_cost < 0)
+            if (!std::isfinite(measurement_cost))
                 return INFINITY;
             total += measurement_cost;
         }
         return total;
+    }
+    void physical_values(ibeamcore::Experiment &experiment, std::span<const double> x,
+                         std::span<double> values) const {
+        std::size_t physical_index = 0;
+        for (std::size_t j = 0; j < scalars.size(); ++j) {
+            const auto &p = scalars[j];
+            values[physical_index++] =
+                p.coordinate == absent ? p.fixed : x[p.coordinate];
+        }
+        for (std::size_t k = 0; k < groups.size(); ++k)
+            for (std::size_t j = 0; j < groups[k].bindings.size(); ++j) {
+                values[physical_index++] =
+                    groups[k].bindings[j].ref(experiment);
+            }
+        for (std::size_t j = 0; j < profile_coordinates.size(); ++j)
+            values[physical_index++] =
+                profile_coordinates[j] == absent ? problem.profile_parameters[j].bounds.minimum
+                                                 : x[profile_coordinates[j]];
     }
     void save(const ibeamcore::Experiment &e, const ibeamcore::simulation::Result &r, std::span<const double> x,
               double cost) {
@@ -584,21 +607,7 @@ struct Objective::Impl {
         best.experiment = e;
         best.prediction = r;
         best.coordinates.assign(x.begin(), x.end());
-        std::size_t physical_index = 0;
-        for (std::size_t j = 0; j < scalars.size(); ++j) {
-            const auto &p = scalars[j];
-            best.parameter_values[physical_index++] =
-                p.coordinate == absent ? p.fixed : x[p.coordinate];
-        }
-        for (std::size_t k = 0; k < groups.size(); ++k)
-            for (std::size_t j = 0; j < groups[k].bindings.size(); ++j) {
-                best.parameter_values[physical_index++] =
-                    groups[k].bindings[j].ref(best.experiment);
-            }
-        for (std::size_t j = 0; j < profile_coordinates.size(); ++j)
-            best.parameter_values[physical_index++] =
-                profile_coordinates[j] == absent ? problem.profile_parameters[j].bounds.minimum
-                                                 : x[profile_coordinates[j]];
+        physical_values(best.experiment,x,best.parameter_values);
         for (std::size_t k = 0; k < scores.size(); ++k) {
             const auto &s = scores[k];
             const auto &d = problem.data.spectra[k];
@@ -607,7 +616,7 @@ struct Objective::Impl {
                 auto channel = s.channels[j];
                 const auto &counts = r.spectra[s.spectrum].counts;
                 v += weighted_loss(d, channel, channel < counts.size() ? counts[channel] : 0,
-                                   s.coefficients[j]);
+                                   s.coefficients[j], s.losses[j]);
             }
             best.contributions[k].cost = v;
         }
@@ -638,6 +647,8 @@ Objective::Objective(Problem p, std::shared_ptr<ibeamcore::Predictor> model)
     }
     a.save(a.inputs[0], a.outputs[0], a.initial, cost);
     a.evaluations = 1;
+    a.spectra = std::count_if(a.outputs[0].spectra.begin(),a.outputs[0].spectra.end(),
+                              [](const auto &s){return !s.counts.empty();});
 }
 Objective::~Objective() = default;
 std::size_t Objective::dimension() const { return impl_->bounds.size(); }
@@ -668,6 +679,10 @@ void Objective::evaluate_batch(std::span<const double> rows, std::size_t populat
                              std::span<ibeamcore::simulation::Result>(a.outputs.data(), a.indices.size()));
         for (std::size_t j = 0; j < a.indices.size(); ++j) {
             auto index = a.indices[j];
+            const auto &output=a.outputs[j];
+            if (!output.failure)
+                a.spectra+=std::count_if(output.spectra.begin(),output.spectra.end(),
+                                         [](const auto &s){return !s.counts.empty();});
             auto value = a.score(a.outputs[j]);
             costs[index] = value;
             if (!std::isfinite(value))
@@ -685,6 +700,12 @@ ibeamcore::Experiment Objective::decode(std::span<const double> row) const {
         throw std::invalid_argument("infeasible fitting candidate");
     return result;
 }
+ibeamcore::Counts Objective::physical_values(std::span<const double> row) const {
+    auto experiment=decode(row);
+    ibeamcore::Counts values(impl_->best.parameter_names.size());
+    impl_->physical_values(experiment,row,values);
+    return values;
+}
 Result Objective::best_result() const {
     auto result = impl_->best;
     result.evaluations = impl_->evaluations;
@@ -694,7 +715,7 @@ Result Objective::best_result() const {
 }
 std::span<const double> Objective::best_coordinates() const { return impl_->best.coordinates; }
 Progress Objective::progress() const {
-    return {impl_->evaluations, impl_->invalid, impl_->best.cost};
+    return {impl_->evaluations, impl_->invalid, impl_->best.cost, impl_->spectra};
 }
 void Objective::request_stop() noexcept {
     impl_->stop = true;

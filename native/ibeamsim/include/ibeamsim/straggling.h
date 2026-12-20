@@ -4,12 +4,14 @@
 #include <filesystem>
 #include <ibeamcore/sample.h>
 #include <ibeamsim/kinematics.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace ibeamsim {
 enum class StragglingModel { none, bohr, chu, chu_yang };
+enum class NuclearStragglingModel { none, bohr };
 
 /** @brief Immutable elemental data for the Chu and solid-target Chu–Yang models. */
 class IBEAMLAB_API StragglingCorrections {
@@ -17,6 +19,8 @@ public:
     static StragglingCorrections load_chu(const std::filesystem::path &chuTable);
     static StragglingCorrections load_chu_yang(const std::filesystem::path &yangCoefficients,
                                               const std::filesystem::path &fermiCoefficients);
+    /** @brief Resolve and share the correction data shipped with the native library. */
+    static std::shared_ptr<const StragglingCorrections> load_internal(StragglingModel);
 
     StragglingModel model() const noexcept { return model_; }
     /** @brief Correction to the Bohr variance for a single elemental constituent. */

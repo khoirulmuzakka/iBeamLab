@@ -80,7 +80,7 @@ void benchmark(const std::filesystem::path &reference, const std::filesystem::pa
         std::vector<sim::ElementStoppingTable> tables;
         for (auto &[symbol, values] : points)
             tables.push_back({sim::ion("1H"), symbol, std::move(values)});
-        settings.stopping = std::make_shared<sim::ElementalStoppingPower>(
+        settings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
             std::move(tables), "SIMNRA StoppingInElement");
     }
     Simulator serial(settings);
@@ -115,7 +115,7 @@ void benchmark(const std::filesystem::path &reference, const std::filesystem::pa
               << std::endl;
     if (layered) {
         auto exactSettings = settings;
-        exactSettings.useGaussianLookup = false;
+        exactSettings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
         Simulator exact(exactSettings);
         ibeamcore::simulation::Result exactResult;
         exact.simulate(x, exactResult);
@@ -125,8 +125,8 @@ void benchmark(const std::filesystem::path &reference, const std::filesystem::pa
         std::cout << "native_gaussian_lookup_vs_exact_relative_L1="
                   << detectorL1 / total(nativeCounts) << std::endl;
         auto legacySettings = settings;
-        legacySettings.useRangeTransport = false;
-        legacySettings.useGaussianLookup = false;
+        legacySettings.transport.outgoing.mode = sim::StepMode::fixed;
+        legacySettings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
         Simulator legacy(legacySettings);
         ibeamcore::simulation::Result legacyResult;
         legacy.simulate(x, legacyResult);
@@ -136,8 +136,8 @@ void benchmark(const std::filesystem::path &reference, const std::filesystem::pa
                                     legacyResult.spectra[0].counts[i]);
         std::cout << "native_range_vs_stepwise_relative_L1=" << transportL1 / total(nativeCounts)
                   << std::endl;
-        edgeSettings.incidentStepKeV /= 2;
-        edgeSettings.outgoingStepKeV /= 2;
+        edgeSettings.transport.incident.adaptiveMaxEnergyLossKeV /= 2;
+        edgeSettings.transport.outgoing.adaptiveMaxEnergyLossKeV /= 2;
         Simulator refined(edgeSettings);
         ibeamcore::simulation::Result refinedResult;
         refined.simulate(x, refinedResult);
@@ -167,7 +167,7 @@ void benchmark(const std::filesystem::path &reference, const std::filesystem::pa
               << " native_1_worker_spectra_per_s=" << serialRate << std::endl;
     if (layered) {
         auto exactSettings = settings;
-        exactSettings.useGaussianLookup = false;
+        exactSettings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
         Simulator exact(exactSettings);
         std::cout << "native_exact_gaussian_1_worker_spectra_per_s=" << time(exact, serialInputs, 2)
                   << std::endl;

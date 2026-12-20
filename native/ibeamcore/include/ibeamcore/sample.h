@@ -36,9 +36,9 @@ struct Species {
 /** @brief Ordered sample layer with areal thickness and composition. */
 struct Layer {
     double thickness{0.0}; // 1e15 atoms/cm^2
-    double roughness{0.0};
-    double porosityFraction{0.0};
-    double poreDiameter{0.0};
+    double roughness{0.0}; ///< Layer-thickness spread, Gaussian-equivalent FWHM in 10^15 atoms/cm^2.
+    double porosityFraction{0.0}; ///< Pore volume fraction.
+    double poreDiameter{0.0}; ///< Pore diameter expressed using the solid matrix density, in 10^15 atoms/cm^2.
     std::vector<Species> species;
     bool operator==(const Layer &) const = default;
 };
