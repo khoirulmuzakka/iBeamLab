@@ -1,644 +1,403 @@
 \documentclass[11pt]{article}
-\usepackage[margin=0.8in]{geometry}
-\usepackage{amsmath,amssymb}
-\usepackage{graphicx}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx}
 \usepackage[hidelinks]{hyperref}
-\graphicspath{{./}{docs/ibeamsim/}}
-\setlength{\emergencystretch}{2em}
-\title{iBeamSim Physics Reference}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\Lone}{\varepsilon_1}
+\newcommand{\cs}{\frac{\dd\sigma_{e,i,r}}{\dd\Omega}}
+\title{iBeamSim: Computationally efficient deterministic simulation of ion beam analysis spectra}
 \author{}
 \date{}
-
 \begin{document}
-\maketitle
-
-\section{Forward model}
-
-iBeamSim predicts expected channel counts for a planar stack of homogeneous
-layers. The model uses nonrelativistic, single-scattering kinematics with a
-stationary target atom. Rutherford backscattering spectrometry (RBS) detects
-the scattered projectile. Elastic recoil detection analysis (ERDA) detects
-the recoiling target atom. A tabulated differential cross section can replace
-the Rutherford cross section for a supported elastic channel. A tabulated
-two-body nuclear reaction contributes the spectrum of its ejectile.
-
-The sample, experimental setup, and calculation settings are the three inputs
-to the forward calculation,
-\begin{equation}
-  \boldsymbol{s}=\mathcal{F}(\boldsymbol{A},\xi,\kappa).
-\end{equation}
-Here \(\boldsymbol{A}\) describes the ordered layer areal densities and any
-detector foils, \(\xi\) describes the measurement, and \(\kappa\) selects the
-physical models and numerical settings. For layer \(\ell\), let \(t_\ell\) be
-its areal thickness, \(c_{\ell e}\) the atomic fraction of element \(e\),
-and \(f_{\ell ei}\) the fraction of isotope \(i\) within that element. Then
-\begin{equation}
-  A_{\ell e}=t_\ell c_{\ell e},
-  \qquad
-  A_{\ell ei}=t_\ell c_{\ell e}f_{\ell ei},
-  \qquad
-  \sum_e c_{\ell e}=1,\qquad \sum_i f_{\ell ei}=1.
-\end{equation}
-Areal thicknesses and depths are numerical values in units of
-\(10^{15}\,\mathrm{atoms\,cm^{-2}}\). iBeamSim resolves the specified isotope
-fractions or uses the iBeamLab natural abundance data. If a surrogate uses
-only elemental areal densities, its isotope fractions must be fixed or
-supplied separately.
-
-\section{Geometry and transport}
-
-Let \(\alpha\) be the beam incidence angle from the inward surface normal,
-\(\beta\) the outgoing direction angle from the outward normal, and \(\theta\)
-the laboratory angle from the incident beam to the outgoing trajectory.
-A normal depth increment \(dz\) corresponds to an incident path increment
-\(du=dz/\cos\alpha\). For a collision at depth \(z\) within layer \(\ell\),
-the outgoing path within that layer is
-\begin{equation}
-  u_{\ell,\mathrm{out}}=
-  \begin{cases}
-    z/\cos\beta, & \cos\beta>0,\\
-    (t_\ell-z)/|\cos\beta|, & \cos\beta<0 .
-  \end{cases}
-\end{equation}
-The outgoing particle then traverses the layers toward the entrance surface
-or the rear surface, respectively. Their path thicknesses are
-\(t_j/|\cos\beta|\). A layer in a detector foil contributes
-\(t_{\mathrm{foil}}/\cos\gamma\), where \(\gamma\) is the angle from the
-foil normal. The model excludes grazing exit through planar layers.
-
-\subsection{Stopping power}
-
-For a moving ion of kinetic energy \(E\), the stopping provider returns
-electronic and nuclear components in keV per areal-thickness unit.
-The code integrates
-\begin{equation}
-  \frac{dE}{du}=-S(E),\qquad S(E)=S_{\mathrm{el}}(E)+\eta S_{\mathrm{nuc}}(E),
-  \qquad \eta\in\{0,1\}.
-\end{equation}
-The nuclear term is optional and represents energy loss in transport. The
-differential scattering model is selected independently. For elemental
-tables the provider evaluates each component separately by atomic-fraction
-mixing,
-\begin{equation}
-  S_{\ell}^{(k)}(E)=\sum_e c_{\ell e}\,S_{e}^{(k)}(E),
-  \qquad k\in\{\mathrm{el},\mathrm{nuc}\}.
-\end{equation}
-Tabulated values are interpolated linearly in energy. A compound table can
-supply stopping for its declared composition directly. The incoming leg
-uses projectile stopping, while the outgoing leg and foil use stopping for
-the detected species.
-
-The engine uses the same range integral for the projectile, detected
-product, and detector foil in each homogeneous material,
-\begin{equation}
-  R(E)=\int_{E_{\mathrm{cut}}}^{E}\frac{dE'}{S(E')},
-  \qquad
-  E_{\mathrm{out}}=R^{-1}\!\bigl(R(E_{\mathrm{in}})-u\bigr).
-\end{equation}
-For an incident brick, the step policy selects the rear energy, limited by
-the next cross-section boundary and transport cutoff. The areal path is
-\(u=R(E_{\mathrm{in}})-R(E_{\mathrm{out}})\). If the layer boundary
-limits the path, the engine evaluates the inverse range to obtain the
-rear energy. The mean of the face energies is the representative
-collision energy, and the transported faces define the interval used
-to render the spectrum.
-
-The integrals use trapezoidal quadrature and linear interpolation on a
-uniform energy grid. Its spacing is limited by both configured step values,
-with a cap of 8 keV without variance or 4 keV with variance. The grid must
-cover the required energy interval and have strictly increasing range.
-When the grid cannot be built, direct integration uses the stopping power
-evaluated at the midpoint of a path step. A material with zero stopping
-across a step leaves the particle energy unchanged. A particle that
-reaches the cutoff contributes only through the surviving part of its
-brick.
-
-\section{Elastic collision kinematics}
-
-Let \(m\) and \(M\) be the projectile and target masses and \(E\) the local
-projectile energy. Let \(a\) be the mass of the detected product and \(b\)
-the mass of its partner. For an elastic collision, these are \(m,M\) for
-projectile detection and \(M,m\) for recoil detection. Conservation of
-energy and momentum gives
-\begin{align}
-  p_0 &= \sqrt{2mE},
-  & E_{\mathrm{CM}} &= \frac{M}{m+M}E, \\
-  p_* &= \sqrt{2\frac{ab}{a+b}E_{\mathrm{CM}}},
-  & B &= \frac{a}{a+b}p_0 .
-\end{align}
-Here \(p_*\) is the magnitude of the detected product momentum in the
-center-of-mass frame and \(B\) is its momentum shift along the beam axis.
-Writing the detected momentum in the lab as \(p\,\hat{\boldsymbol{n}}\),
-the magnitude condition \(\lVert p\,\hat{\boldsymbol{n}} -
-B\,\hat{\boldsymbol{z}}\rVert=p_*\) gives
-\begin{align}
-  D &= p_*^2-B^2\sin^2\theta, \\
-  p_{\pm} &= B\cos\theta \pm \sqrt{D}, \\
-  E_{\pm}' &= \frac{p_{\pm}^2}{2a},
-  & \mu_{\pm} &= \frac{p_{\pm}\cos\theta-B}{p_*}.
-\end{align}
-The solver keeps the positive-momentum branches for \(D\geq0\).
-Here \(\mu_\pm=\cos\theta_{\mathrm{CM},\pm}\) is the angle cosine of
-the detected product in the center-of-mass frame. The solid-angle
-Jacobian for each branch is
-\begin{equation}
-  J_\pm=\left|\frac{d\Omega_{\mathrm{CM}}}{d\Omega_{\mathrm{lab}}}\right|_\pm
-       =\frac{p_\pm^2}{p_*\sqrt{D}}.
-\end{equation}
-A positive-momentum turning point at \(D=0\) is singular in the
-point-detector model. For fixed masses and geometry, \(E_\pm'/E\),
-\(\mu_\pm\), and \(J_\pm\) are independent of \(E\). iBeamSim computes
-these factors once for each isotope at the measurement angle.
-See the kinematics discussion in the SIMNRA User's Guide~\cite{simnra}.
-
-\section{Differential cross section and yield}
-
-The built-in model uses the unscreened Coulomb result
-\begin{equation}
-  \left(\frac{d\sigma}{d\Omega}\right)_{\!\mathrm{CM}}
-  =
-  \left[
-    \frac{k_{\mathrm{e}} Z_1Z_2e^2}
-         {4E_{\mathrm{CM}}\sin^2(\chi/2)}
-  \right]^2,\qquad k_{\mathrm{e}}=\frac{1}{4\pi\varepsilon_0}.
-\end{equation}
-Here \(\chi\) refers to the \emph{projectile} in the center-of-mass frame.
-For projectile detection, \(\cos\chi=\mu_\pm\). For recoil detection,
-\(\cos\chi=-\mu_\pm\) because the two products have opposite momenta
-in that frame. The laboratory differential cross section of each branch
-is obtained by multiplying by \(J_\pm\). The code uses
-\(k_{\mathrm{e}}e^2=1439.96455\,\mathrm{keV\,fm}\) and
-\(1\,\mathrm{fm}^2=10\,\mathrm{mb}\).
-A fixed-angle table supplies the laboratory differential cross section
-directly for a unique branch within its declared energy coverage.
-An R33 table replaces Rutherford only for its reaction, detected product,
-laboratory angle, and local incoming projectile energy. For tables reported
-as ratios, the interpolated ratio multiplies the Rutherford value at that
-energy. Tables for the same channel and angle may share an endpoint, which
-belongs to the table starting there. Overlapping intervals are rejected.
-Uncovered elastic collisions use Rutherford by default. The incident
-transport splits steps at cross-section coverage boundaries.
-See the Rutherford scattering and recoil discussion in the SIMNRA User's
-Guide~\cite{simnra}.
-
-Let \(P=N_{\mathrm{ion}}\Delta\Omega\) be the exposure stored as
-\texttt{particlesSr}. The detector is represented by its nominal angle
-and effective solid angle. For a normal layer step of numerical width
-\(\Delta z\), the contribution of an isotope and branch is
-\begin{equation}
-  Y_{\ell ei,\pm} =
-    10^{-12}\,
-    P\,\frac{\Delta z}{\cos\alpha}
-    c_{\ell e} f_{\ell ei}
-    \left(\frac{d\sigma}{d\Omega}\right)_{\!\mathrm{lab},\pm},
-\end{equation}
-where the differential cross section is numerical in
-\(\mathrm{mb\,sr^{-1}}\). The conversion factor follows from
-\(1\,\mathrm{mb}=10^{-27}\,\mathrm{cm^2}\) and the areal-density unit
-\(10^{15}\,\mathrm{atoms\,cm^{-2}}\). Fixed incident steps use the
-cross section at the representative collision energy. Adaptive steps can
-integrate the cross section over the brick's incident energy interval.
-
-\section{Detector response and channel integration}
-
-Let \(W_{\mathrm{det}}\) and \(W_{\mathrm{beam}}\) be the detector and beam
-full widths at half maximum in keV, and let \(K=E'/E\) be the elastic
-energy ratio of the detected branch. The implemented Gaussian width is
-\begin{equation}
-  \sigma_E=\frac{\sqrt{W_{\mathrm{det}}^2+(K W_{\mathrm{beam}})^2}}
-                    {2\sqrt{2\ln 2}} .
-\end{equation}
-For a two-body reaction, the kinematics uses the R33 Q-value and the
-ejectile and residual masses at each collision energy. The incident
-variance is multiplied by \((\partial E'/\partial E)^2\) at fixed lab angle.
-This reduces to \(K^2\) in the elastic case. A nonelastic channel contributes
-only where its absolute cross-section table covers the collision.
-
-With Bohr straggling enabled, the variance \(V\) is propagated over each
-transport step. The Bohr electronic variance production rate is
-\begin{equation}
-  G_{\mathrm{Bohr}}(E) =
-    2.6\times10^{-4} Z_1^2 \sum_e c_e Z_e ,
-\end{equation}
-in \(\mathrm{keV}^2\) per \(10^{15}\) atoms/cm\(^2\) of path.
-The integral calculation combines the enabled variance sources and
-propagates the resulting variance through the material. Direct stepping
-uses the stopping-ratio update described in the SIMNRA guide~\cite{simnra}.
-The engine applies the squared kinematic derivative to the projectile
-variance at each face and propagates the product variance through the
-target and detector foil. For Bohr, Chu, and Chu--Yang, a fully
-transmitted brick uses the mean of the two transported face variances.
-Detector variance is added before integrating over the channel bins.
-
-For Chu and Chu--Yang, the statistical term uses the atomic-fraction sum
-\(\sum_e c_e Z_e F(E/M_1,Z_1,Z_e)\) in place of \(\sum_e c_e Z_e\).
-The engine evaluates \(F\) on the transport grid or at the midpoint
-energy when stepping directly. For Chu, \(F=H\) is interpolated from \texttt{CHU\_CORR.DAT}
-and uses the endpoint factor outside the table range. For Chu--Yang the
-solid-target correction is
-\begin{equation}
-  F = \gamma^2 H_{\mathrm{fit}} +
-      \frac{\Delta\sigma_{\mathrm{Yang}}^2}{\sigma_{\mathrm{Bohr}}^2},
-  \qquad
-  H_{\mathrm{fit}} =
-    \frac{1}{1+A_1 u^{A_2}+A_3 u^{A_4}},
-\end{equation}
-where \(u\) is energy in MeV/u. The coefficients \(A_i\) come from
-\texttt{YANG\_COEFF.DAT}. The fluctuation term follows the solid-target
-fits in the SIMNRA guide, with unit effective charge fraction for
-hydrogen and the Ziegler effective charge prescription for heavier ions.
-For ions heavier than helium, elemental Fermi velocities come from
-\texttt{SCOEF.95A}.
-
-For calibration polynomial \(g(q)=a_0+a_1q+a_2q^2\), channel \(j\) has
-edges \(g(j-1/2),g(j+1/2)\) under the channel-center convention and
-\(g(j),g(j+1)\) under the channel-lower-edge convention. For a contribution
-of yield \(Y\) and exit energy \(E_d\), its expected counts in a channel
-with edges \(L_j,U_j\) are
-\begin{equation}
-  s_j^{(Y)}=\frac{Y}{2}\left[
-    \operatorname{erf}\!\left(\frac{U_j-E_d}{\sqrt{2}\sigma_E}\right)
-    -
-    \operatorname{erf}\!\left(\frac{L_j-E_d}{\sqrt{2}\sigma_E}\right)
-  \right].
-\end{equation}
-This expression applies to a point in energy. For a finite brick the
-simulator integrates the response across the interval between its
-transported faces, then sums channel counts over depths, isotopes, and
-kinematic branches. With zero Gaussian width, counts are apportioned by
-the overlap between that interval and each channel.
-
-\subsection{Asymmetric Gaussian straggling}
-
-The optional asymmetric distribution uses the joined half-Gaussians of
-SIMNRA section~4.10~\cite{simnra}. Given the mean, variance, and third central
-moment \(M\), the engine solves the two-piece normal moment equations for
-the mode and the two widths. If the requested skewness lies outside the
-family's range, the fit is capped before either half vanishes.
-
-For a nonrelativistic free-electron Coulomb transfer spectrum proportional to
-\(T^{-2}\), the third energy cumulant per unit path is
-\(-G_{\mathrm{Bohr}}T_{\max}/2\), with
-\(T_{\max}=4m_e m E/(m_e+m)^2\) for ion mass \(m\). The selected electronic
-straggling model still gives the variance. In a homogeneous layer the
-transport uses the same range coordinates as for variance. The electronic
-source is integrated with one additional inverse power of the stopping
-power, and the propagated third moment scales with the cube of the local
-stopping ratio. The outgoing kinematic derivative also enters cubed.
-Detector resolution, small-angle scattering, porosity, and nuclear
-straggling add variance without a third-moment source in this implementation.
-
-Accurate cross-section weighting integrates the two incident half-Gaussians
-and combines their conditional moments before transport. The renderer
-integrates the resulting two-piece response over the transported energy
-interval and channel edges. Gaussian Lookup uses analytic weighting in
-this mode because its cache does not include incident skewness.
-
-\subsection{Optional pileup}
-
-The optional detector postprocessing uses the same channel-index pair-sum
-model as iBeamLab inference. Let \(x_j\) be the single-event spectrum,
-\(C=\sum_j x_j\), \(T\) the real time, \(L\) the live time, and \(\tau\)
-the resolving time. With \(A=(\tau/T)\exp(-\tau C/T)\), the model is
-\begin{equation}
-  y_j=\frac{L}{T}\left[(1-2AC)x_j+A(x*x)_j\right],
-  \qquad (x*x)_j=\sum_k x_kx_{j-k}.
-\end{equation}
-The convolution uses zero extension and produces \(2N-1\) channels for
-an \(N\)-channel input. The pair sum is defined on channel indices.
-Its equivalence to adding calibrated energies depends on the calibration.
-The live-time factor in this expression is applied when this optional
-postprocessing runs.
-
-The Accurate option integrates the parabolic pulse model in SIMNRA
-Section~4.13.2. For one-based pulse-height bins \(i,j\), set \(s=i+j\)
-and \(d=s-k\) for an output bin \(k\) between \(\max(i,j)\) and \(s\).
-The arrival delay at the upper end of this bin's integration interval is
-\(t_{d+1}=T_p\sqrt{s(d+1)/(ij)}\), where \(T_p\) is the pulse rise time.
-The lower end is \(t_d=T_p\sqrt{sd/(ij)}\). When the rejector is enabled,
-the bin contributes only when \(t_{d+1}\) is at or below its resolving time.
-The contribution from an ordered pair is
-\begin{equation}
-  g_{ijk} = \frac{x_i x_j}{T}\exp(-CT_p/T)(t_{d+1}-t_d).
-\end{equation}
-It adds \(g_{ijk}\) to bin \(k\) and subtracts it from each input bin
-\(i,j\). The optional live-time correction then multiplies the spectrum
-by \(L/T\). The Accurate model assumes pulse height is proportional to the
-one-based ADC bin number and returns \(2N\) bins.
-
-At a fixed \(s\), pair contributions share the factor
-\(\sqrt{d+1}-\sqrt{d}\). The implementation accumulates the pair
-coefficients by their last accepted deficit and uses a reverse cumulative
-sum to evaluate that factor once per output bin and \(s\). This reduces
-the calculation to \(O(N^2)\) time and \(O(N)\) reusable scratch storage.
-
-\section{Optimized forward calculation}
-
-\subsection{Adaptive bricks and integrated cross sections}
-
-A fine-step calculation resolves the incident path with many small
-bricks. Each brick still incurs collision, outgoing transport, and detector
-integration work for its active reaction branches. Narrowing the incident
-step reduces spatial discretization error, at the cost of more forward
-work. The fine-step reference used below fixes the incident energy loss
-at 0.25 keV and retains adaptive outgoing transport.
-
-The adaptive engine estimates the detector-energy change per unit incident
-energy loss using an elastic kinematic factor and the ratio of exit to
-incident path lengths. It chooses the incident step from the resulting
-energy scale, the detector resolution, and the propagated incident
-variance. It also enforces the configured step cap, layer interfaces,
-cross-section coverage boundaries, a fractional energy-loss limit at
-low energy, and a minimum depth sampling within each layer.
-
-For an absolute differential R33 table, let
-\(q(E)=d\sigma/d\Omega\) and let \(F(E)=\int^E q(x)\,dx\) be the
-cumulative integral of the piecewise-linear table. For a brick traversing
-\([E_-,E_+]\), adaptive yield calculation uses
-\begin{equation}
-  \overline{q} =
-  \frac{F(E_+)-F(E_-)}{E_+-E_-}.
-\end{equation}
-The engine precomputes the integral at each knot. Two endpoint lookups
-and partial-segment integrals then account for the tabulated structure
-inside a brick. The absolute differential table therefore does not force
-a transport boundary at each steep interval. The engine retains the
-selected coverage limits as boundaries. For very narrow intervals it
-uses the local table value to avoid cancellation in the difference of
-cumulative integrals. The energy average approximates a path average
-when stopping varies little within the brick. A line or resonance
-concentrated inside one brick can still shift the distribution of counts
-within that brick even when its integrated yield is accurate.
-
-\subsection{Transported faces and shared transport integrals}
-
-The two brick faces give the detector-entry energy interval
-\([E_a,E_b]\), with the energies ordered after transport. A transported
-rear face can serve as the next brick's front face for the same branch
-within a layer. For a nondegenerate interval and a common Gaussian
-width \(\sigma\), its channel contribution is
-\begin{equation}
-  s_j^{(Y)}=\frac{Y}{E_b-E_a}
-    \int_{E_a}^{E_b}
-    \left[\Phi\!\left(\frac{U_j-E}{\sigma}\right)
-          -\Phi\!\left(\frac{L_j-E}{\sigma}\right)\right]dE ,
-\end{equation}
-where \(\Phi\) is the standard normal cumulative distribution. The
-response evaluates the integral using a normal antiderivative with
-analytic or lookup evaluation. When the two faces coincide, the response
-reduces to the point expression above. This interval representation
-reduces the oscillations produced by depositing isolated midpoint peaks
-from widely spaced bricks. It treats the unbroadened yield density as
-uniform across the detector-energy interval.
-
-For a homogeneous path, the range equation replaces repeated integration
-over the same homogeneous material with two interpolations and a
-subtraction. Let \(G(E)\) be the local variance production rate per unit
-path. For the stopping-ratio variance model, define
-\begin{equation}
-  J(E)=\int_{E_{\mathrm{cut}}}^{E}\frac{G(x)}{S(x)^3}\,dx,
-  \qquad
-  V_{\mathrm{out}}=S(E_{\mathrm{out}})^2
-  \left[\frac{V_{\mathrm{in}}}{S(E_{\mathrm{in}})^2}
-        +J(E_{\mathrm{in}})-J(E_{\mathrm{out}})\right].
-\end{equation}
-Within one homogeneous material the transformed state
-\begin{equation}
-  r=R(E),\qquad q=\frac{V}{S(E)^2}+J(E)
-\end{equation}
-advances by subtracting the path from \(r\) while keeping \(q\) constant.
-The incident loop uses the layer-entry form of \(q\), evaluating the
-difference in \(J\) relative to the entry energy to preserve precision.
-At a material boundary the engine recovers \(E\) and \(V\) and uses
-them as the initial conditions for the next material.
-
-Worker-local tables are keyed by ion, material composition, porosity,
-stopping and straggling settings, and grid. The same table serves different
-layer thicknesses and opposite directions of traversal. For published
-stopping formulas the worker also caches energy-independent composition
-factors. In a partially transmitted brick, the engine can propagate the
-detector cutoff backward through the remaining layers and foil to bound
-the surviving part.
-
-\subsection{Parallel fitting and measured trade-offs}
-
-Fits share immutable cross-section and stopping providers and a native
-worker pool. Each worker keeps its own transport workspace and each
-candidate writes its own result. Multi-candidate batches omit advisory
-cross-section messages, avoiding repeated source scans and string
-construction. Explicit preflight and interactive single simulations
-still report those messages. Required cross-section coverage checks
-continue to run when configured.
-
-Table~\ref{tab:optimized-throughput} summarizes the
-\path{isim/simnra_benchmark_thin.isim} workload, which contains one
-layer of \(200{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\).
-It uses the saved R33 selections, Andersen screening, published
-Ziegler--Biersack stopping, Chu--Yang and nuclear straggling, and Amsel
-scattering. Throughput is the median of three rounds of 64 concurrent
-fits with 128 candidates and one native worker per fit. Elemental
-spectrum capture was off for timing.
-
-\begin{table}[htbp]
-  \centering
-  \begin{tabular}{lrr}
-    \hline
-    Candidate set & Per-candidate advisories & Advisories skipped \\
-    \hline
-    Repeated saved sample & 8,305 & 10,906 \\
-    Varied thickness and composition & 9,529 & 12,273 \\
-    \hline
-  \end{tabular}
-  \caption{Aggregate throughput in spectra per second after the transport
-    optimizations. The original implementation produced 384 spectra per
-    second on the repeated saved sample.}
-  \label{tab:optimized-throughput}
-\end{table}
-
-Accuracy is measured as
-\(\sum_j|s_j-s_j^{\mathrm{ref}}|/\sum_j s_j^{\mathrm{ref}}\).
-The saved sample differed from the 0.25 keV incident-step reference by
-0.16\% across the full spectrum. Over 16 candidates with thickness and
-composition perturbed by up to 10\%, the median and maximum differences
-were 0.36\% and 0.98\%. The Al-only contribution above the beam energy
-had 7.4\% relative L1 difference for the saved sample, with a 0.026\%
-difference in integrated counts there. Whole-spectrum agreement can
-therefore coexist with a larger shape error in a weak reaction region.
-The appropriate step width depends on which spectral features constrain
-the fit.
-
-\section{Scope and validation}
-
-The current spectrum calculation assumes homogeneous planar layers and
-independent scattering events. It provides optional nuclear stopping,
-Bohr, Chu, and Chu--Yang energy-loss straggling, optional two-piece
-normal responses, Amsel and
-Szilagyi small-angle multiple scattering, and R33 import for elastic and
-single-branch two-body reaction data. Natural-target elastic data can
-supply a common Rutherford correction for isotope-resolved yields.
-Gas-specific Yang coefficients, finite angular
-acceptance, and dual scattering are outside the current implementation.
-
-The native tests check analytic RBS and ERDA energies and yields, detector
-foil energy loss and cutoff, and batch correctness. The SIMNRA benchmark
-reports transport step refinement and compares the native model using matched Rutherford cross sections
-and electronic stopping tables. Its copper and NMC cases are available in
-\path{tools/simnra/ibeamsim_simnra.py}.
-
-\subsection{Complex, thick single-layer, and Si--W benchmarks}
-
-Table~\ref{tab:isim-xnra-throughput} reports throughput for three saved
-iBeamSim projects and their SIMNRA 7.04 exports. The complex sample has
-five layers totaling \(361{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\),
-including a \(300{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\) Al
-substrate. The thick simple sample has one mixed layer of
-\(350{,}000\times 10^{15}\,\mathrm{atoms\,cm^{-2}}\). The Si--W
-sample consists of a 950-unit Si--W film with 10\% W by atomic fraction,
-an 880-unit Si--O layer, and a 30,000-unit Si substrate, irradiated by
-1.7 MeV \({}^{4}\mathrm{He}\) at a scattering angle of \(150^\circ\).
-It uses Andersen-screened Rutherford scattering and Chu straggling.
-Multiple scattering is off in both Si--W projects. The complex and thick
-single-layer benchmarks use Amsel scattering in both engines. Each instance
-used one native worker or one SIMNRA process. Each entry is the median
-of five timed rounds following warm-up. iBeamSim evaluated 128 candidates
-per instance per round, with elemental capture off. SIMNRA evaluated
-five per instance per round using its standard calculation and spectrum
-readback. Each round repeated the saved sample.
-
-\begin{table}[htbp]
-  \centering
-  \begin{tabular}{lrrrr}
-    \hline
-     & \multicolumn{2}{c}{iBeamSim} & \multicolumn{2}{c}{SIMNRA 7.04} \\
-    Sample & 1 instance & 64 instances & 1 instance & 64 instances \\
-    \hline
-    Complex & 303 & 9,108 & 2.01 & 93.07 \\
-    Thick simple & 324 & 12,874 & 3.38 & 154.61 \\
-    Si--W & 1,630 & 57,229 & 75.44 & 1,064.05 \\
-    \hline
-  \end{tabular}
-  \caption{Aggregate throughput in spectra per second for the three saved
-    benchmark projects.}
-  \label{tab:isim-xnra-throughput}
-\end{table}
-
-Figures~\ref{fig:benchmark-complex}, \ref{fig:benchmark-thick-simple},
-and~\ref{fig:benchmark-si-w}
-compare fresh iBeamSim calculations with the recalculated SIMNRA spectra
-stored in the corrected XNRA exports. Both plots use the common energy
-calibration. The ratio is omitted where the SIMNRA counts are below
-\(10^{-4}\) of its peak channel. The original iBeamSim projects and
-the SIMNRA exports use different cross-section schedules for the complex
-and thick single-layer samples. The exports use the natural Si table in
-its overlapping energy range and Rutherford for Al from 783 to 899 keV.
-The Si--W case uses screened Rutherford throughout in both engines.
-
-\begin{figure}[p]
-  \centering
-  \includegraphics[width=\linewidth]{simnra_benchmark_complex.pdf}
-  \caption{Complex sample. The upper panel compares expected counts per
-    channel and the lower panel shows the iBeamSim-to-SIMNRA ratio.}
-  \label{fig:benchmark-complex}
-\end{figure}
-
-\begin{figure}[p]
-  \centering
-  \includegraphics[width=\linewidth]{simnra_benchmark_thick_simple.pdf}
-  \caption{Thick single-layer sample. The upper panel compares expected
-    counts per channel and the lower panel shows the iBeamSim-to-SIMNRA ratio.}
-  \label{fig:benchmark-thick-simple}
-\end{figure}
-
-\begin{figure}[p]
-  \centering
-  \includegraphics[width=\linewidth]{Si_W.pdf}
-  \caption{Si--W sample with multiple scattering off in both engines.
-    The upper panel compares expected counts per channel and the lower
-    panel shows the iBeamSim-to-SIMNRA ratio.}
-  \label{fig:benchmark-si-w}
-\end{figure}
-
-\subsection{Cross-section range truncation near the beam energy}
-\label{sec:beam-energy-window-truncation}
-
-The \path{isim/batt.isim} comparison used a \(2900\ \mathrm{keV}\) proton beam
-with zero initial energy spread and a scattering angle of \(147^\circ\).
-The first layer was approximately \(212\times10^{15}\ \mathrm{atoms\,cm^{-2}}\)
-thick and 71.5\% oxygen by atomic fraction. Both engines used Gaussian
-Chu--Yang straggling for the main comparison, with multiple scattering
-disabled. The oxygen-dominated peak lies near channel 812, and the lithium
-feature lies near channels 2738--2742.
-
-SIMNRA 7.04 in \emph{Accurate} mode averages the cross section over the
-incident-energy distribution and uses cross-section-dependent moments of
-the scattered-particle energy~\cite[Sec.~4.4]{simnra}. For an incident-energy
-density \(p(E\mid x)\) at collision depth \(x\), the mean cross section for
-channel \(r\) is
-\begin{equation}
-  \overline{\sigma}_r(x)=\int p(E\mid x)\,
-    \frac{\mathrm{d}\sigma_r}{\mathrm{d}\Omega}(E,\theta)\,\mathrm{d}E .
-\end{equation}
-In the original XNRA export the selected \({}^{16}\mathrm{O}(p,p)\)
-R33 interval ended at \(2900\ \mathrm{keV}\), although the source table
-contained higher-energy data. After shallow transport, a Gaussian
-approximation centered just below the beam energy has a tail above that
-selection boundary. The original SIMNRA calculation suppressed the oxygen
-peak when evaluating the cross section across that boundary. In the
-iBeamSim calculation, the incident brick determines the sampled energy
-interval for the cross section, and the propagated variance determines
-the broadening of the outgoing signal. The variance therefore does not
-cause an integral over the upper R33 boundary in this case.
-
-Table~\ref{tab:batt-cross-section-window} gives the relative channel
-difference, \(100\sum_{j\in R}|s^{\mathrm{iBeamSim}}_j-s^{\mathrm{SIMNRA}}_j|
-/\sum_{j\in R}s^{\mathrm{SIMNRA}}_j\), over the inclusive channel set \(R\).
-With straggling enabled, forcing \(2\ \mathrm{keV}\) steps for both incident
-and outgoing particles in both engines left the oxygen discrepancy largely
-intact. Extending only the oxygen interval in SIMNRA to
-\(3000\ \mathrm{keV}\), within the original R33 data, lowered the maximum
-absolute discrepancy in channels 800--900 from 386 to 10.2 counts per channel.
-The beam energy stayed at \(2900\ \mathrm{keV}\). Selecting the SIMNRA
-\emph{Fast} cross-section treatment gave a similar oxygen result while
-retaining Chu--Yang broadening. Turning off iBeamSim's additional nuclear
-variance changed the oxygen region by less than one count per channel.
-
-\begin{table}[htbp]
-  \centering
-  \begin{tabular}{lrr}
-    \hline
-    Calculation & Channels 800--900 & Channels 2700--2780 \\
-    \hline
-    Straggling off, adaptive transport & \(0.24\%\) & \(4.66\%\) \\
-    Chu--Yang, adaptive transport, original ranges & \(4.68\%\) & \(6.33\%\) \\
-    Chu--Yang, fixed \(2\ \mathrm{keV}\), original ranges & \(4.64\%\) & \(5.02\%\) \\
-    Chu--Yang, adaptive, SIMNRA oxygen range extended & \(0.46\%\) & \(6.52\%\) \\
-    Chu--Yang, adaptive, SIMNRA lithium range extended & \(4.68\%\) & \(5.77\%\) \\
-    \hline
-  \end{tabular}
-  \caption{Relative \(L^1\) difference between iBeamSim and SIMNRA 7.04 for
-    \texttt{batt.isim}. The last two rows each extend one SIMNRA R33 selection
-    from 2900 to \(3000\ \mathrm{keV}\), leaving the iBeamSim prediction fixed.}
-  \label{tab:batt-cross-section-window}
-\end{table}
-
-The oxygen result isolates a range-boundary artifact in this SIMNRA setup.
-The thin surface layer makes that feature particularly sensitive because
-its shallow collisions occur close to the incident beam energy. Extending
-the \({}^{7}\mathrm{Li}(p,\alpha)\) interval gives a smaller improvement, and
-a residual of about nine counts per channel remains around the lithium
-edge. Both calculations still disagree with parts of the measured spectrum.
-These results support checking the cross-section support separately from
-the straggling law and step width. For a monoenergetic beam undergoing
-energy loss, the physical incident-energy distribution is bounded above
-by the entrance energy. A future cross-section average in iBeamSim should
-respect that support and apply the configured channel fallback rules
-where tabulated coverage ends.
-
-\begin{thebibliography}{1}
-\bibitem{simnra}
-M.~Mayer.
-\emph{SIMNRA User's Guide}, chapter 4.
-\href{https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf}{Max Planck Institute for Plasma Physics}.
-\end{thebibliography}
-
+	\maketitle
+	\begin{abstract}
+		The computational cost of deterministic ion beam analysis (IBA) simulation limits the throughput of spectrum fitting and uncertainty quantification. We formulate the forward problem as a joint integral over reaction depth and incident projectile energy, and describe how iBeamSim reduces its numerical cost without introducing a learned surrogate. Homogeneous sample layers are discretized into finite intervals (bricks) selected in incident energy coordinates. The reaction-weighted incident energy distribution is represented by its yield and low-order moments, which are propagated through reaction kinematics and material transport before reconstructing the contribution of each brick to the detector spectrum. Cumulative range and straggling integrals replace repeated integration of the transport equations, while analytic cross-section integration, cached reaction moments, shared brick boundaries and analytic channel deposition reduce redundant evaluations. Existing benchmarks against SIMNRA 7.04 show throughput ratios of approximately 22--151 for three single-instance workloads, subject to differences in cross-section settings and timing interfaces. We distinguish these external comparisons from controlled internal transport benchmarks and identify the approximations that require accuracy-controlled validation.
+	\end{abstract}
+	\section{Introduction}
+	Quantitative IBA commonly requires repeated prediction of channel spectra for layered material models. Each prediction involves incident energy loss, nuclear reaction probabilities, outgoing particle transport and detector response. SIMNRA provides an established deterministic framework for these calculations \cite{simnra}. For iterative fitting, the cost of evaluating the same physical operations for many candidate samples motivates a numerical formulation that separates reusable quantities from candidate-dependent calculations. Here we develop the forward integral first, then derive the discretization and reductions implemented in iBeamSim. The comparison with SIMNRA concerns measured workflow throughput; the complexity arguments below refer to explicit mathematical reference algorithms, not undocumented SIMNRA internals.
+	
+	\section{Physical forward problem}
+	\subsection{Layers, bricks and energy coordinates}
+	A sample is represented by an ordered sequence of planar layers. A layer is a slab of homogeneous elemental and isotopic composition; a brick is merely a numerical subdivision of the continuous material within a layer. Typically, a sample comprises a few to ten layers, whereas each layer can contain many bricks. Let $x$ denote the normal areal depth into the sample, expressed numerically in units of $10^{15}$ atoms cm$^{-2}$, and $c_{e,i}(x)$ the atomic fraction of isotope $i$ of element $e$, constant within each layer, with $\sum_{e,i}c_{e,i}=1$. For a beam incident at angle $\alpha$ from the inward surface normal, the corresponding incident path coordinate $u$ satisfies $\dd u=\dd x/\cos\alpha$.
+	
+	We reserve $E$ for the kinetic energy of the detected particle on arrival at the detector, $E'$ for the instantaneous incident projectile energy at the reaction site, and $E_{\rm out}$ for its reaction product's energy immediately after the collision. The nominal incident projectile energy at depth $x$ is $\mu(x)$. In a homogeneous layer with stopping power $S$,
+	\begin{equation}
+		\frac{\dd\mu}{\dd x}=-\frac{S(\mu)}{\cos\alpha}.
+	\end{equation}
+	A brick bounded by depths $x_f$ and $x_b$ is equivalently bounded by nominal projectile energies $\mu_f=\mu(x_f)$ and $\mu_b=\mu(x_b)$. Its energy loss is $\Delta\mu=\mu_f-\mu_b$ and its path thickness is
+	\begin{equation}\label{eq:brick}
+		\Delta u=\frac{x_b-x_f}{\cos\alpha}
+		=\int_{\mu_b}^{\mu_f}\frac{\dd\epsilon}{S(\epsilon)}.
+	\end{equation}
+	Energy is the natural discretization variable because both stopping power and reaction cross sections are functions of energy. Depth remains necessary for determining the path of a reaction product to the detector. Importantly, the interval $[\mu_b,\mu_f]$ is the change in nominal energy across a brick, not the energy distribution at any one depth.
+	
+	\subsection{Differential reaction yield}
+	Let $r$ identify a reaction channel, including its kinematic branch when appropriate. For fixed laboratory detection angle, the differential cross section is $\dd\sigma_{e,i,r}/\dd\Omega$. Define the exposure $N_\Omega=N\Omega$, where $N$ is the number of incident projectiles and $\Omega$ is the detector solid angle. Neglecting reaction-induced beam depletion, the differential yield from a monoenergetic projectile population is
+	\begin{equation}
+		\dd Y_{e,i,r}=\eta N_\Omega c_{e,i}(x)
+		\cs(\mu(x))\,\frac{\dd x}{\cos\alpha},
+	\end{equation}
+	where $\eta=10^{-12}$ converts the numerical units of cross section (mb sr$^{-1}$) and areal density ($10^{15}$ atoms cm$^{-2}$). Energy-loss fluctuations instead produce an incident energy density $p_x(E')$ at depth $x$, normalized on the accessible energy support for the surviving projectile population. Its evolution with depth will be derived in Section~\ref{sec:unifiedtransport}. The joint differential reaction yield is
+	\begin{equation}\label{eq:joint}
+		\boxed{\frac{\dd^2Y_{e,i,r}}{\dd E'\,\dd x}
+			=\frac{\eta N_\Omega}{\cos\alpha}c_{e,i}(x)
+			\cs(E')p_x(E').}
+	\end{equation}
+	Thus the probability of reaction biases the incident energy distribution, particularly near resonances.
+	
+	\subsection{Reaction kinematics}
+	At fixed laboratory angle $\theta$, write $E_{\rm out}=K_r(E')$. Nonrelativistic momentum and energy conservation for a two-body reaction give
+	\begin{equation}
+		\begin{aligned}
+			&(1+m_3/m_4)E_{\rm out}
+			-\frac{2\sqrt{m_1m_3E'E_{\rm out}}}{m_4}\cos\theta\\
+			&\qquad +(m_1/m_4-1)E'-Q=0,
+		\end{aligned}
+	\end{equation}
+	where $m_1$, $m_3$ and $m_4$ are the projectile, detected product and residual masses, and $Q$ is the reaction energy. For an elastic branch ($Q=0$), homogeneity in energy gives $K_r(E')=k_r E'$ with constant kinematic factor $k_r$; for a general reaction, $K_r(E')$ is nonlinear. The energy density immediately after the reaction follows by a change of variables:
+	\begin{equation}
+		\frac{\dd^2Y_{e,i,r}}{\dd E_{\rm out}\,\dd x}
+		=\frac{\eta N_\Omega c_{e,i}(x)}{\cos\alpha}
+		\cs(E')p_x(E')\left|\frac{\dd E'}{\dd E_{\rm out}}\right|.
+	\end{equation}
+	The derivative is $1/k_r$ for an elastic branch. Contributions from multiple physically allowed inverse roots, if present, must be summed with their corresponding differential cross sections.
+	
+	\subsection{Master equation for the energy spectrum}
+	Define the conditional outgoing transport density $\mathcal T_r(E\mid x,E_{\rm out})$ for a reaction product to reach the detector with energy $E$ after traversing the remaining sample and any foils. This kernel includes energy loss and the additional energy-loss straggling generated after the reaction. Its integral over $E$ can be smaller than unity if particles stop before reaching the detector. Combining this density with reaction kinematics gives
+	\begin{equation}
+		G_r(E\mid x,E')=\mathcal T_r(E\mid x,K_r(E')).
+	\end{equation}
+	We define the differential energy yield of a reaction explicitly by
+	\begin{equation}
+		\mathcal Y_{e,i,r}(E)\equiv\frac{\dd Y_{e,i,r}}{\dd E},
+	\end{equation}
+	in counts per unit energy. From Eq.~\eqref{eq:joint}, integrating the contributions of all incident energies and reaction depths yields
+	\begin{equation}\label{eq:forward}
+		\boxed{\begin{aligned}
+				\mathcal Y_{e,i,r}(E)={}&\frac{\eta N_\Omega}{\cos\alpha}
+				\int_{\rm sample}\dd x\,c_{e,i}(x)\,\int\dd E'\,
+				\cs(E')p_x(E')G_r(E\mid x,E').
+		\end{aligned}}
+	\end{equation}
+	The total pre-electronic-response energy spectrum is $\mathcal Y(E)=\sum_{e,i,r}\mathcal Y_{e,i,r}(E)$. Equation~\eqref{eq:forward} separates the differential cross section, incident energy distribution and outgoing transport, but the latter two remain coupled through the depth $x$. This is the master equation from which the following analytical reductions are derived.
+	
+	In the limiting case of deterministic outgoing transport, define $F_r(x,E')=T_r(x,K_r(E'))$, where $T_r$ is the nominal outgoing energy mapping. For transmitted particles $G_r(E\mid x,E')=\delta(E-F_r(x,E'))$, and on an invertible branch the spectrum becomes
+	\begin{equation}\label{eq:detdepth}
+		\mathcal Y_{e,i,r}(E)=\frac{\eta N_\Omega}{\cos\alpha}
+		\int\dd x\,c_{e,i}(x)\cs(E'_x)p_x(E'_x)
+		\left|\frac{\partial E'_x}{\partial E}\right|_x,
+	\end{equation}
+	with $E'_x=F_r^{-1}(x,E)$. The inverse and its Jacobian depend on reaction depth. Accordingly, the marginal $P(E')=\int p_x(E')\dd x$ suffices for the total reaction yield before outgoing losses in a homogeneous layer, but is generally insufficient for the energy-resolved spectrum. An equivalent exact rearrangement of the master equation would use the depth-integrated two-variable kernel $W_{e,i,r}(E,E')=\int c_{e,i}(x)p_x(E')G_r(E\mid x,E')\dd x$. Its dependence on sample structure motivates a different, local formulation.
+	
+	\section{Unified analytical transport of energy and straggling}\label{sec:unifiedtransport}
+	\subsection{Energy-loss and moment equations}
+	Both the incident distribution $p_x$ and the outgoing density $\mathcal T_r$ originate from the same material transport problem. The only differences are the ion species, material sequence, path length and initial energy distribution. Introduce a generic path coordinate $s$ (in areal-density units), the kinetic energy variable $\epsilon$, its nominal mean $m(s)$, variance $V(s)$ and third central moment $M(s)$. For a specified moving ion and homogeneous material,
+	\begin{equation}
+		S(\epsilon)=S_{\rm el}(\epsilon)+\chi_{\rm nuc}S_{\rm nuc}(\epsilon),
+		\qquad \chi_{\rm nuc}\in\{0,1\},
+	\end{equation}
+	with elemental stopping cross sections combined by atomic fraction. The continuous slowing-down equation is
+	\begin{equation}
+		\frac{\dd m}{\dd s}=-S(m).
+	\end{equation}
+	To propagate energy fluctuations, write the ion energy as $m+\delta\epsilon$. Linearizing its deterministic loss around $m$ gives $\dd(\delta\epsilon)/\dd s=-S'(m)\delta\epsilon$ in the absence of new fluctuations. Include independent local energy-loss increments with zero mean, variance production $g_2(m)\dd s$ and third cumulant production $g_3(m)\dd s$. To leading order in the energy spread, the resulting moment equations are
+	\begin{align}
+		\frac{\dd V}{\dd s}&=-2S'(m)V+g_2(m),\
+		\frac{\dd M}{\dd s}&=-3S'(m)M+g_3(m).
+	\end{align}
+	The coefficients $g_n$ are cumulant production rates per unit path for the moving ion. This is a linearized stopping-ratio approximation: it neglects nonlinear drift corrections and higher-order stochastic coupling. It is not the full stochastic transport equation.
+	
+	For electronic Bohr straggling in the adopted units, $g_{2,\rm B}=2.6\times10^{-4}Z_1^2\sum_e c_eZ_e$ in keV$^2$ per areal-density unit. Chu and Chu--Yang introduce energy-dependent corrections to the electronic source. Optional nuclear variance adds a separate term; porosity contributes a term proportional to $S^2$. For the asymmetric electronic-loss approximation, $g_3=-g_{2,\rm B}T_{\max}/2$, where $T_{\max}=4m_em_1m/(m_e+m_1)^2$ is the nonrelativistic maximum transfer to an electron, with $m_e$ and $m_1$ the electron and moving-ion masses. Additional symmetric broadening mechanisms contribute variance but no intrinsic third cumulant in this approximation.
+	
+	\subsection{Cumulative integral solution}
+	For strictly positive stopping power, define three functions of the generic kinetic energy $\epsilon$, with $\epsilon_c$ the transport cutoff:
+	\begin{align}
+		R(\epsilon)&=\int_{\epsilon_c}^{\epsilon}\frac{\dd z}{S(z)},\
+		J_2(\epsilon)&=\int_{\epsilon_c}^{\epsilon}\frac{g_2(z)}{S(z)^3}\,\dd z,\
+		J_3(\epsilon)&=\int_{\epsilon_c}^{\epsilon}\frac{g_3(z)}{S(z)^4}\,\dd z.
+	\end{align}
+	Each function depends only on the homogeneous material, moving ion and selected physical models. By the chain rule, $\dd R(m)/\dd s=-1$. Moreover, differentiating the normalized moments gives
+	\begin{align}
+		\frac{\dd}{\dd m}\left(\frac{V}{S(m)^2}\right)&=-\frac{g_2(m)}{S(m)^3},\
+		\frac{\dd}{\dd m}\left(\frac{M}{S(m)^3}\right)&=-\frac{g_3(m)}{S(m)^4}.
+	\end{align}
+	Thus the transformed quantities
+	\begin{equation}
+		r=R(m),\quad q_2=\frac{V}{S(m)^2}+J_2(m),\quad
+		q_3=\frac{M}{S(m)^3}+J_3(m)
+	\end{equation}
+	satisfy $\dd r/\dd s=-1$ and $\dd q_2/\dd s=\dd q_3/\dd s=0$. Given an entry state $(m_a,V_a,M_a)$ and a path length $d$, the analytical solution is
+	\begin{align}
+		m_b &= R^{-1}(R(m_a)-d),\label{eq:range}\\
+		V_b &= S(m_b)^2\left[\frac{V_a}{S(m_a)^2}+J_2(m_a)-J_2(m_b)\right],\label{eq:variance}\\
+		M_b &= S(m_b)^3\left[\frac{M_a}{S(m_a)^3}+J_3(m_a)-J_3(m_b)\right].\label{eq:third}
+	\end{align}
+	The range must remain positive above the chosen cutoff; otherwise the nominal trajectory terminates. The transformations are exact solutions of the stated continuous slowing-down and linearized moment equations, irrespective of how the integrals are subsequently evaluated.
+	
+	For later use introduce $A=S(m_b)/S(m_a)$ and $B_n=S(m_b)^n[J_n(m_a)-J_n(m_b)]$, $n=2,3$. Then a homogeneous segment acts as a single transport map
+	\begin{equation}\label{eq:segmentmap}
+		\boxed{(m_a,V_a,M_a)\longmapsto
+			(m_b,\ A^2V_a+B_2,\ A^3M_a+B_3).}
+	\end{equation}
+	The factor $A=\partial m_b/\partial m_a$ is the fixed-path energy sensitivity, obtained by differentiating Eq.~\eqref{eq:range}. The $B_n$ terms are new cumulants generated on the segment, whereas the factors $A^n$ propagate the cumulants already present at its entrance. This same map applies to both directions of particle transport, including each foil.
+	
+	\subsection{Incident energy distribution as an explicit function of depth}
+	Let layer $\ell$ begin at normal depth $X_\ell$. Starting at the sample surface with beam energy $m_0$, variance $V_0$ (including beam energy spread) and third central moment $M_0$, propagate the boundary state through the previous layers by Eq.~\eqref{eq:segmentmap}. Let $(m_\ell,V_\ell,M_\ell)$ denote the projectile state on entering layer $\ell$. For $x$ in this layer, the traversed interval is $d(x)=(x-X_\ell)/\cos\alpha$. With $R_\ell$, $J_{2,\ell}$ and $J_{3,\ell}$ for the incident projectile in that material,
+	\begin{align}
+		\mu(x)&=R_\ell^{-1}\left(R_\ell(m_\ell)-\frac{x-X_\ell}{\cos\alpha}\right),\label{eq:depthmean}\\
+		V_{\rm in}(x)&=S_\ell(\mu(x))^2\left[
+		\frac{V_\ell}{S_\ell(m_\ell)^2}
+		+J_{2,\ell}(m_\ell)-J_{2,\ell}(\mu(x))\right],\label{eq:depthvariance}\\
+		M_{\rm in}(x)&=S_\ell(\mu(x))^3\left[
+		\frac{M_\ell}{S_\ell(m_\ell)^3}
+		+J_{3,\ell}(m_\ell)-J_{3,\ell}(\mu(x))\right].
+	\end{align}
+	The symmetric Gaussian closure of the incident density in Eq.~\eqref{eq:forward} is therefore
+	\begin{equation}\label{eq:incidentdensity}
+		p_x(E')=\frac{1}{Z_x\sqrt{2\pi V_{\rm in}(x)}}
+		\exp\left[-\frac{(E'-\mu(x))^2}{2V_{\rm in}(x)}\right]
+		\mathbf 1_{\mathcal D_x}(E'),
+	\end{equation}
+	where $\mathcal D_x$ is its accessible energy interval and $Z_x$ normalizes the truncated Gaussian. For an untruncated Gaussian $Z_x=1$; in the absence of spread the distribution tends to $\delta(E'-\mu(x))$. The nominal parameters describe the underlying Gaussian before truncation, not necessarily its moments after truncation. For a monoenergetic beam undergoing energy losses, projectile energies above its entrance energy are excluded. The survival of the incident trajectory near the cutoff requires a separate approximation.
+	
+	An asymmetric closure can instead use a normalized two-piece normal with mode $h$ and widths $\sigma_-$ and $\sigma_+$:
+	\begin{equation}
+		f(\epsilon)=\frac{\sqrt{2/\pi}}{\sigma_-+\sigma_+}
+		\begin{cases}
+			\exp[-(\epsilon-h)^2/(2\sigma_-^2)],&\epsilon<h,\\
+			\exp[-(\epsilon-h)^2/(2\sigma_+^2)],&\epsilon\ge h.
+		\end{cases}
+	\end{equation}
+	The three shape parameters are chosen from the nominal mean, variance and third central moment (within the realizable skewness of this family); the resulting density is truncated and normalized when needed. This makes the complete depth dependence of $p_x(E')$ explicit through the same integral functions that determine particle stopping.
+	
+	\subsection{Outgoing transport kernel and its moments}
+	A reaction at depth $x$ produces an outgoing particle with initial energy $K_r(E')$. Its remaining target and foil path consists of homogeneous segments indexed in traversal order by $j=1,\ldots,L$. For normal-coordinate thickness $t$ and cosine of the outgoing angle $\cos\beta$, a fully traversed target segment has path $t/|\cos\beta|$; the reaction layer contributes only the part between the reaction site and the relevant surface. Foils are additional segments with their own path lengths. Apply Eq.~\eqref{eq:segmentmap} with the stopping and cumulant functions for the detected product in each material.
+	
+	For a fixed instantaneous incident energy $E'$, initialize $m_0=K_r(E')$, $V_0=M_0=0$. Iteration yields the nominal detector energy $m_L=T_r(x,K_r(E'))$ and the generated cumulants $V_L$ and $M_L$. Away from significant stopping losses, a symmetric approximation to the outgoing kernel in the master equation is
+	\begin{equation}
+		G_r(E\mid x,E')\simeq\frac{1}{\sqrt{2\pi V_L}}
+		\exp\left[-\frac{(E-m_L)^2}{2V_L}\right].
+	\end{equation}
+	A two-piece normal can analogously represent $M_L$. A survival factor is required near the cutoff; no Gaussian closure alone describes exact stochastic transmission there.
+	
+	More generally, an incoming outgoing-product distribution with nonzero initial variance $V_0$ and third moment $M_0$ can be transported without constructing this kernel separately at every incident energy. For segment $j$, let $A_j$ and $B_{n,j}$ be the coefficients of Eq.~\eqref{eq:segmentmap}, calculated along the nominal trajectory. Successive affine moment updates yield
+	\begin{align}
+		V_L &= V_0\prod_{j=1}^{L}A_j^2
+		+\sum_{j=1}^{L} B_{2,j}\prod_{k=j+1}^{L}A_k^2,\label{eq:totaloutgoingvariance}\\
+		M_L &= M_0\prod_{j=1}^{L}A_j^3
+		+\sum_{j=1}^{L} B_{3,j}\prod_{k=j+1}^{L}A_k^3.
+	\end{align}
+	The first term transports the fluctuations already present at the reaction site; the second accumulates new straggling generated within the target and foil and scales each contribution through subsequent materials. At a material interface, the state is transferred unchanged to the next material-specific transport map. Thus incident and outgoing straggling are governed by a single set of analytical equations.
+	
+	\section{Moment-based reduction of the master equation}
+	\subsection{Reaction-weighted distribution}
+	Write $q_r(E')=\cs(E')$ for a particular element, isotope and reaction. At fixed depth define the raw reaction-weighted moments
+	\begin{equation}
+		A_n(x)=\int\dd E'\,(E')^n q_r(E')p_x(E'),\qquad n=0,1,2,3.
+	\end{equation}
+	The effective differential cross section is $a_r(x)=A_0(x)$ and the normalized conditional incident distribution of reacting projectiles is $q_r(E')p_x(E')/A_0(x)$ whenever $A_0>0$. Its mean, variance and third central moment are
+	\begin{align}
+		m_r&=A_1/A_0,\\
+		v_r&=A_2/A_0-m_r^2,\\
+		t_r&=A_3/A_0-3m_r A_2/A_0+2m_r^3.
+	\end{align}
+	The depth-dependent rate is therefore $\dd Y_{e,i,r}/\dd x=\eta N_\Omega c_{e,i}(x)a_r(x)/\cos\alpha$. If $A_0=0$, the contribution vanishes. The conditional moments can differ markedly from the incident moments near a resonance.
+	
+	\subsection{Propagation of the reaction-conditioned state}
+	Linearizing the kinematic map about $m_r$ gives
+	\begin{equation}
+		K_r(E')\simeq K_r(m_r)+K'_r(m_r)(E'-m_r).
+	\end{equation}
+	The initial outgoing state is
+	\begin{equation}\label{eq:kinmom}
+		(m_0,V_0,M_0)=(K_r(m_r),[K'_r(m_r)]^2v_r,[K'_r(m_r)]^3t_r).
+	\end{equation}
+	The moment transformation is exact for affine (in particular elastic) kinematics and approximate otherwise; for nonlinear kinematics the leading omitted correction to the mean is $K''_r(m_r)v_r/2$. Apply precisely the same transport map of Eq.~\eqref{eq:segmentmap} to this state. For example, the variance at detector entrance becomes
+	\begin{equation}\label{eq:fullvariance}
+		\boxed{\begin{aligned}
+				V_L(x)={}&[K'_r(m_r)]^2v_r(x)\prod_{j=1}^L A_j^2\\
+				&+\sum_{j=1}^L B_{2,j}\prod_{k=j+1}^L A_k^2.
+		\end{aligned}}
+	\end{equation}
+	This expression incorporates reaction-weighted incident energy fluctuations, their kinematic and material-dependent propagation, and newly generated outgoing straggling. The third moment follows by replacing the squared sensitivities with cubed sensitivities and the variance source with the third cumulant source.
+	
+	Let $f_r(E;x)$ be the normalized Gaussian or two-piece-normal density reconstructed from the transmitted moments. Under this closure and away from the cutoff, the master equation reduces to
+	\begin{equation}\label{eq:reduced}
+		\boxed{\mathcal Y_{e,i,r}(E)\simeq
+			\frac{\eta N_\Omega}{\cos\alpha}\int\dd x\,
+			c_{e,i}(x)a_r(x) f_r(E;x).}
+	\end{equation}
+	A survival treatment must accompany this approximation near the cutoff. The integration over incident energy is thus confined to the calculation of reaction moments; outgoing transport acts on a small state rather than every incident energy sample. This approximation is not exact for strongly multimodal reaction-conditioned populations or highly nonlinear transport.
+	
+	\subsection{Analytical finite-brick energy spectrum and channel yield}
+	The yield in a fully transmitted brick is
+	\begin{equation}
+		Y_b=\frac{\eta N_\Omega c_{e,i}}{\cos\alpha}\int_{x_f}^{x_b}a_r(x)\dd x.
+	\end{equation}
+	Let $E_-$ and $E_+$ be the ordered mean arrival energies at the brick faces. The derivative of the mean along depth controls this interval, whereas the fixed-depth sensitivity to instantaneous incident energy controls the propagated variance. When the reaction rate is nearly constant and the mean arrival energy is nearly affine in depth, the unbroadened differential yield is approximately uniform on $[E_-,E_+]$. For a constant symmetric Gaussian width $\sigma_b$, convolution yields
+	\begin{equation}\label{eq:brickdensity}
+		\mathcal Y_b(E)=\frac{Y_b}{E_+-E_-}
+		\left[\Phi\left(\frac{E-E_-}{\sigma_b}\right)
+		-\Phi\left(\frac{E-E_+}{\sigma_b}\right)\right].
+	\end{equation}
+	Here $\Phi$ is the standard normal cumulative distribution. The width includes $V_L$, any additional geometric and small-angle multiple-scattering variance, and, for electronic-response broadened spectra, the instrumental variance $\sigma_{\rm instr}^2$. The detected kinetic-energy argument is $E$; after convolving with electronic resolution, the same functional expression is evaluated at the calibrated measured energy. In particular the finite brick width $E_+-E_-$ is already represented by the interval and is not included again as an independent straggling term. For asymmetric broadening the same convolution is formed using the cumulative distribution of the two-piece normal.
+	
+	Define $\Psi(z)=z\Phi(z)+\phi(z)$, where $\phi$ is the standard normal density. The normalized cumulative Gaussian-broadened brick response is
+	\begin{equation}\label{eq:channelcdf}
+		C_b(E)=\frac{\sigma_b}{E_+-E_-}
+		\left[\Psi\left(\frac{E-E_-}{\sigma_b}\right)
+		-\Psi\left(\frac{E-E_+}{\sigma_b}\right)\right].
+	\end{equation}
+	The contribution to calibrated channel $j$ with lower and upper energy edges $L_j$ and $U_j$ is
+	\begin{equation}
+		s_{b,j}=Y_b[C_b(U_j)-C_b(L_j)].
+	\end{equation}
+	The point-energy and zero-straggling limits follow by taking the corresponding interval width or Gaussian width to zero. Summing all brick, isotope and reaction contributions gives the expected channel spectrum prior to pileup, which is a nonlinear operation on the complete spectrum.
+	
+	
+	\section{Numerical implementation and computational optimization}
+	The preceding sections specify the physical model and analytical reductions independently of their implementation. We now describe the numerical evaluation in iBeamSim and the operations that are reused or avoided. Two distinctions are important: the analytical transport solution is exact for the stated moment equations, while tabulation and spectral reconstruction introduce numerical approximation; and the Fast cross-section treatment and reaction-weighted modes differ in how the reaction moments are approximated, not in whether energy-loss straggling is transported.
+	
+	\subsection{Tabulation and reuse of the unified transport map}
+	The cumulative functions $R$, $J_2$ and $J_3$ are evaluated on a uniform kinetic-energy grid by trapezoidal integration. The forward lookup is direct indexing and linear interpolation. Inverse lookup first tests the local interval and its neighbor, then uses a binary search if needed. If a valid positive-stopping integral grid cannot be constructed, direct midpoint stepping and bracketed boundary solving remain fallback mechanisms. The grid spacing is limited by both configured step values and capped at 8 keV without variance or 4 keV with variance. Moment integrals share interpolation coordinates with range and stopping tables. Partial-grid-segment differences limit cancellation for short paths, and the negative third-cumulant integral is instead stored by magnitude and subtracted.
+	
+	Tables are keyed by moving ion, material and calculation settings, independently of traversal direction and layer thickness. Once constructed, the same material-dependent map can transport the incident projectile and the detected product whenever their ion and material keys match. A single-worker workspace can reuse it across thickness-only candidates, extending energy coverage when necessary. Composition-dependent stopping and straggling factors and electronic correction grids are reused as well. In the incident loop each face is evaluated relative to the layer-entry state, rather than repeatedly updating the previous brick state. The outgoing implementation (\texttt{transport\_ejectile()} in \texttt{engine.cpp}) uses the same range and moment update routines in \texttt{particle\_transport.h} for each surviving target or foil segment. Adjacent identical materials can share a single outgoing range translation when small-angle scattering is disabled: $R_b=R_a-d_1-d_2$. The transport cutoff can also be mapped backward through the intervening materials to locate a partly transmitted brick. Both Fast and reaction-weighted modes retain outgoing energy-loss straggling when enabled.
+	
+	For $G$ grid nodes and $m$ direct transport steps, construction takes $O(G)$ work per distinct table, while a traversal replaces $O(m)$ stopping evaluations with constant-time forward lookup and at most $O(\log G)$ inverse lookup. The savings depend on amortization across many outgoing paths and repeated candidates.
+	
+	\subsection{Energy-based brick construction and adaptive depth integration}
+	Rather than guessing a depth step and iteratively correcting its energy loss, the algorithm first selects the rear-face projectile energy from the requested energy step and the next physical boundary. The path length follows from Eq.~\eqref{eq:brick}; if the remaining layer path is smaller, the path is fixed instead and Eq.~\eqref{eq:range} determines the rear energy. The adaptive policy uses the detector resolution and incident variance, an approximate detector-energy sensitivity, a maximum energy loss and a fractional energy cap of 2.5\%. Coverage boundaries, remaining layer thickness and minimum layer sampling further constrain the step. Fixed-step mode supports convergence tests.
+	
+	For the reaction-weighted modes the integral of the effective cross section within a brick uses front, midpoint and rear samples:
+	\begin{equation}\label{eq:simpson}
+		Y_b\simeq\eta N_\Omega c_{e,i}\frac{\Delta u}{6}(a_f+4a_m+a_b).
+	\end{equation}
+	The incident mean and moments are interpolated within the brick. Recursion subdivides the integration interval when rate variation exceeds 12\% of the maximum, the detector-energy mapping bends appreciably, or an internal cross-section knot is unresolved; recursion is capped at six levels. Samples below the outgoing cutoff are suppressed. Across a support boundary, surviving Simpson samples are deposited individually rather than as a uniform interval. Smooth regions admit a cheaper path with reused rear-face states and optional interpolation of outgoing moments. These are heuristics rather than rigorous error bounds. Neighboring bricks share an energy and depth boundary; the propagated rear-face state can be reused as the front face of the next brick for the same branch. Larger bricks reduce reaction, transport and spectral deposition costs together.
+	
+	\subsection{Fast cross-section weighting}
+	The Fast mode does not calculate the full conditional moments. An absolute piecewise-linear cross-section table can be integrated using the prefix integral $Q_r(\epsilon)=\int^\epsilon q_r(z)\dd z$. Its energy average between the brick faces is
+	\begin{equation}
+		\bar q_r=\frac{Q_r(\mu_f)-Q_r(\mu_b)}{\mu_f-\mu_b}.
+	\end{equation}
+	The exact nominal path average instead contains $1/S(\epsilon)$ in numerator and denominator. Thus the energy average approximates the path average when stopping changes little across the brick; it is not equivalent to Gaussian reaction weighting. Prefix integration avoids scanning all knots in each brick. Ratio tables and nonlinear cross sections retain their own physical normalization or evaluation. Ordered lookup cursors exploit descending energy queries. The Fast mode uses the nominal incident energy and its transported straggling moments for kinematics and detector broadening rather than the cross-section-conditioned moments.
+	
+	\subsection{Analytic Gaussian moment integration and prepared reaction schedules}
+	For reaction-weighted modes the energy integral is partitioned at cross-section coverage boundaries, tabulated knots and kinematic thresholds. Symmetric Gaussian support is limited to eight standard deviations and physical energy bounds. For a linear cross section $q_r(\epsilon)=a+b\epsilon$, substitute $\epsilon=\mu+\sigma z$. Define $I_n(l,h)=\int_l^h z^n\phi(z)\dd z$. Integration by parts gives
+	\begin{align}
+		I_0&=\Phi(h)-\Phi(l), & I_1&=\phi(l)-\phi(h),\\
+		I_n&=l^{n-1}\phi(l)-h^{n-1}\phi(h)+(n-1)I_{n-2}.
+	\end{align}
+	The standardized weighted moments on the interval are $(a+b\mu)I_n+b\sigma I_{n+1}$, with normalization applied over the incident support. This replaces repeated sampling of linear cross sections by a small number of truncated Gaussian integrals. Nonlinear conversions use quadrature; smooth regions may use specialized quadrature or local quadratic approximations. The prepared schedules are shared across workers for matching providers and reaction settings. Computation in standardized coordinates improves central-moment numerical stability.
+	
+	\subsection{Lazy Gaussian moment surfaces}
+	Gaussian Lookup caches analytic reaction moments in incident mean energy and standard deviation. Width nodes are spaced logarithmically at 16 subdivisions per octave; energy spacing is width-dependent and capped at 0.75 keV. For a cell with interpolation weights $w_i$, corner rates $a_i$, means $m_i$ and variances $v_i$, the reconstructed moments are
+	\begin{align}
+		A&=\sum_i w_i a_i,& B&=\sum_i w_i a_i(m_i-\mu),\\
+		C&=\sum_i w_i a_i[v_i+(m_i-\mu)^2],\\
+		m&=\mu+B/A,& v&=\max(0,C/A-(B/A)^2).
+	\end{align}
+	Interpolating unnormalized moments rather than conditional means preserves weighting by reaction probability. Cells are built lazily, sharing cached corner nodes, and checked at their centers against analytic evaluation. Acceptance requires a rate discrepancy no larger than 0.2\%, mean and standard-deviation discrepancies no larger than $0.015+0.004\sigma$ keV, and limited variation of corner rates (or all rates zero). Cells touching a physical support boundary or failing the checks fall back to analytic integration. The center test is not a uniform error bound. Worker-local caches are bounded and reused across candidates; asymmetric incident distributions bypass this two-dimensional cache.
+	
+	\subsection{Detector deposition and pileup}
+	The width in Eq.~\eqref{eq:brickdensity} is formed from transported straggling and the enabled additional variance terms. The Fast mode generally averages transported face variances, while the general reaction-weighted calculation uses the midpoint of each accepted subinterval; a smooth-region shortcut may interpolate the face moments. The optional asymmetric mode reconstructs the two-piece normal. The detector response lookup implementation tabulates the dimensionless primitive $\Psi$ in Eq.~\eqref{eq:channelcdf} at spacing $1/2048$ over $[-5,5]$, uses linear continuation outside the grid, and visits only channels within the interval plus five standard deviations. Very narrow intervals use analytic convolution to avoid amplification of interpolation error. On linear calibration with $\sigma_b$ at least eight channel spacings, alternate channel edges can be reconstructed by cubic interpolation in six-channel blocks; clamping ensures nonnegative bin contributions and preserves the block total. This reduces response evaluations while retaining every output channel.
+	
+	The optional accurate pileup model follows the parabolic pulse formulation of SIMNRA \cite[Sec.~4.13.2]{simnra}. For one-based input bins $i,j$, set $s=i+j$ and output deficit $d=s-k$. The contribution for a permitted delay interval is proportional to
+	\begin{equation}
+		\frac{x_i x_j}{T}e^{-CT_p/T}T_p\sqrt{\frac{s}{ij}}(\sqrt{d+1}-\sqrt d),
+	\end{equation}
+	where $C=\sum_i x_i$, $T$ is real time and $T_p$ is pulse rise time. The rejector restricts the permitted deficit. For fixed $s$, the deficit-dependent factor is shared by all pairs. Accumulating coefficients by their final accepted deficit and applying a reverse cumulative sum reduces direct pair-and-output enumeration from cubic to quadratic time in the number of channels, with linear reusable scratch storage. The optional pair-sum model is a distinct approximation.
+	
+	
+	\section{Batch execution and computational cost}
+	Immutable stopping and cross-section providers are shared, while each native worker owns mutable transport tables, reaction caches and scratch buffers. Candidate spectra are independent and can be evaluated concurrently without a shared mutable spectrum. Multi-candidate batches omit advisory cross-section diagnostics while retaining configured mandatory coverage checks; interactive calculations and explicit preflight retain advisories. This separates repeated numerical work from user-facing reporting.
+	
+	\begin{table}[htbp]\centering\small
+		\caption{Algorithmic cost comparison. $G$ is the transport grid size, $m$ the number of direct steps, $B$ the number of bricks, $R$ the number of active branches, $L$ the number of traversed material segments, and $N$ the number of channels. These are schematic costs, not measured SIMNRA internals.}
+		\begin{tabular}{p{.28\linewidth}p{.29\linewidth}p{.31\linewidth}}\toprule
+			Operation & Direct evaluation & Optimized evaluation\\\midrule
+			Homogeneous transport & $O(m)$ per path & $O(G)$ setup; $O(\log G)$ worst-case lookup\\
+			Outgoing transport & $O(BRLm)$ & $O(BRL\log G)$, with face and material reuse\\
+			Absolute table average & Scan internal knots & Prefix integral and endpoint lookup\\
+			Gaussian response & Evaluate analytic functions per affected edge & Dimensionless lookup; fewer edge evaluations\\
+			Accurate pileup & $O(N^3)$ direct enumeration & $O(N^2)$ time, $O(N)$ scratch\\\bottomrule
+	\end{tabular}\end{table}
+	
+	\section{Performance and numerical validation}
+	The following results are reproduced from the supplied repository's physics reference and \texttt{REFACTOR\_BENCHMARK.md}. They are existing measurements, not new runs. Distinguish external software comparisons from internal controlled comparisons and from experimental validation. We use the relative channel error
+	\begin{equation}
+		\Lone(R)=100\frac{\sum_{j\in R}|s_j-s_j^{\rm ref}|}{\sum_{j\in R}s_j^{\rm ref}}\ \%.
+	\end{equation}
+	\subsection{Comparison with SIMNRA 7.04}
+	Three saved projects were timed after warm-up over five rounds. Each iBeamSim instance used one native worker and evaluated 128 candidates per round with elemental capture disabled. Each SIMNRA instance used one process and evaluated five candidates per round including standard calculation and spectrum readback. Each round repeated the saved sample. The complex sample has five layers totaling 361,000 areal units, including a 300,000-unit Al substrate; the thick simple sample has one mixed layer of 350,000 units. Both use Amsel scattering. The Si--W sample comprises a 950-unit Si--W film (10\% W), an 880-unit Si--O layer and a 30,000-unit Si substrate, with 1.7 MeV helium at $150^\circ$, Andersen screening and Chu straggling, without multiple scattering.
+	\begin{table}[htbp]\centering\small
+		\caption{Reported aggregate spectra/s and derived throughput ratios.}
+		\begin{tabular}{lrrrrrr}\toprule
+			&\multicolumn{3}{c}{One instance}&\multicolumn{3}{c}{64 instances}\\
+			Sample&iBeamSim&SIMNRA&Ratio&iBeamSim&SIMNRA&Ratio\\\midrule
+			Complex&303&2.01&151&9108&93.07&97.9\\
+			Thick simple&324&3.38&95.9&12874&154.61&83.3\\
+			Si--W&1630&75.44&21.6&57229&1064.05&53.8\\\bottomrule
+	\end{tabular}\end{table}
+	The first two cases use different cross-section schedules in the original projects and corrected XNRA exports. The Si--W case uses screened Rutherford in both. Consequently these ratios characterize the tested workflows, not isolated kernel speedups at identical numerical accuracy. The following spectral comparisons are included when the corresponding figure files are available:
+	\newcommand{\benchmarkfigure}[2]{\IfFileExists{#1}{\begin{figure}[htbp]\centering\includegraphics[width=.9\linewidth]{#1}\caption{#2}\end{figure}}{}}
+	\benchmarkfigure{simnra_benchmark_complex.pdf}{Complex sample: calculated spectra and ratio to SIMNRA.}
+	\benchmarkfigure{simnra_benchmark_thick_simple.pdf}{Thick single-layer sample: calculated spectra and ratio to SIMNRA.}
+	\benchmarkfigure{Si_W.pdf}{Si--W sample: screened Rutherford comparison.}
+	
+	\subsection{Controlled transport ablation}
+	The internal baseline is commit \texttt{276e59a}, using MSVC Release, SRIM2003, 2.974 MeV protons, 4096 channels and a Threadripper PRO 5995WX (64 cores). Each fit uses one worker, 128 candidates per batch and five batches per timed run. Table~\ref{tab:ablation} gives the Chu--Yang results before adjacent-material grouping.
+	\begin{table}[htbp]\centering\small
+		\caption{Adaptive transport throughput in spectra/s.}\label{tab:ablation}
+		\begin{tabular}{lrrrrrr}\toprule
+			&\multicolumn{3}{c}{One fit}&\multicolumn{3}{c}{64 fits}\\
+			Sample&Old&New&Ratio&Old&New&Ratio\\\midrule
+			Five-layer NMC&1424&2417&1.70&53086&63865&1.20\\
+			Thin film&7265&11229&1.55&185929&233368&1.26\\
+			Film on Al&2527&4354&1.72&106448&147134&1.38\\
+			Repeated material&367&545&1.48&12488&19080&1.53\\\bottomrule
+	\end{tabular}\end{table}
+	Grouping 24 identical-composition layers subsequently increased the Chu--Yang repeated-material throughput to 891 and 30,214 spectra/s for one and 64 fits. Across all three tested straggling settings, the largest grouping-induced relative error was $1.34\times10^{-12}$ percent. A fixed 2 keV NMC control improved from 4.34 to 427.93 spectra/s (98.6 times), with median and maximum differences of 0.00104\% and 0.00194\% against the old calculation at the same step. This unusually large gain is specific to the fixed-step baseline, which used direct outgoing integration; the old adaptive baseline already used outgoing range integrals.
+	
+	\begin{table}[htbp]\centering\small
+		\caption{Median full-spectrum relative error (percent) against the pre-refactor fixed 0.5 keV reference, eight candidates per case.}
+		\begin{tabular}{llrr}\toprule
+			Sample&Straggling&Old adaptive&New adaptive\\\midrule
+			NMC&Off&0.0365&0.0021\\
+			NMC&Chu--Yang&0.0246&0.0241\\
+			Thin film&Off&0.0738&0.0031\\
+			Thin film&Chu--Yang&0.0272&0.0270\\
+			Film on Al&Off&0.3330&0.2639\\
+			Film on Al&Chu--Yang&0.1738&0.1848\\\bottomrule
+	\end{tabular}\end{table}
+	The results indicate small numerical discrepancies for these Rutherford workloads, but do not establish uniform improvement: the substrate case with straggling has a slightly larger discrepancy after refactoring. Ordered R33 lookup gave 165 to 151 ms for approximately 3.15 million queries with identical accumulated values; a longer substrate whole-spectrum test improved only from 5393 to 5398 spectra/s. Such measurements caution against extrapolating microbenchmark gains to the full simulator.
+	
+	\subsection{Gaussian weighting and fit workloads}
+	For the saved \texttt{batt.isim} project, warmed one-worker measurements over 32 candidates give:
+	\begin{table}[htbp]\centering\small
+		\caption{Reaction weighting throughput (spectra/s).}\begin{tabular}{lrrrr}\toprule
+			Batch&Fast&Analytic&Lookup&Lookup/Analytic\\\midrule
+			Repeated nominal&515.1&45.9&233.1&5.07\\
+			Varied thickness&507.0&47.3&172.1&3.64\\\bottomrule\end{tabular}\end{table}
+	The varied batch changes layer thicknesses by up to 5\%; its worst Lookup-to-Analytic relative error is 0.001234\%. Cold nominal evaluation took about 85 ms for Lookup versus 22 ms for Analytic, demonstrating the importance of amortization. Accurate weighting did not improve every experimental residual in this project. The asymmetric response also carries a measurable cost: Fast weighting throughput fell from 449.2 to 124.0 spectra/s when switching from symmetric to asymmetric Gaussian.
+	
+	With the same saved adaptive settings and Fast Gaussian weighting, the internal ARRDE fit benchmark (2048 evaluations, eight workers) improved from 2059 to 2296 spectra/s. Subsequent short bootstrap runs (64 concurrent replicas, 256 evaluations each) improved from 15,757 to 19,592 spectra/s; the first run improved only from 1532 to 1567. These are throughput tests, not demonstrations of equal fit convergence or uncertainty estimates.
+	
+	\section{Discussion and limitations}
+	The dominant architectural change is the conversion of repeated transport integration into reusable material-dependent mappings for mean energy, variance and, optionally, the third central moment along both incoming and outgoing trajectories. In particular, outgoing straggling is retained rather than traded for throughput. Its benefit is amplified by adaptive bricks, shared faces and efficient detector rendering. The relative contribution of each optimization depends on sample thickness, composition, reaction complexity, straggling model and cache reuse. In particular, the external SIMNRA ratios cannot be attributed exclusively to the transport equations, and the internal fixed-step result must not be presented as a general adaptive speedup.
+	
+	The existing reference also reports a thin-project comparison against a 0.25 keV incident-step calculation: full-spectrum error was 0.16\% for the saved sample and median/max 0.36/0.98\% over 16 perturbed candidates. A weak Al reaction region had 7.4\% shape discrepancy despite only 0.026\% integrated-count discrepancy. Region-specific metrics are therefore essential. Cross-section support is another independent source of disagreement: in the saved battery comparison, extending the SIMNRA oxygen selection from 2900 to 3000 keV reduced the channel 800--900 discrepancy from 4.68\% to 0.46\%. This is evidence of sensitivity to the configured energy window, not a general superiority of either straggling model.
+	
+	Current limitations include planar homogeneous layers, point-angle kinematics, moment-based broadening and approximate uniform yield within a brick. Dual scattering and gas-specific Yang coefficients are outside the current scope; geometrical angular acceptance is represented approximately rather than through full stochastic integration. Small-angle scattering and accurate pileup can remain significant costs. The integral formulation does not remove all approximation errors or guarantee agreement with experiment.
+	
+	\section{Proposed publication-grade evaluation}
+	Before submission, the external comparison should be repeated with matched stopping tables, isotope fractions, reaction schedules, screening, straggling, multiple scattering, calibration, cutoff and pileup. Report the exact software versions, hardware, compiler, numerical settings and timing boundaries. Separate process setup, data loading, calculation and spectrum readback where the interfaces permit. Use both cold and warm runs, repeated and composition-varying candidates, and report dispersion as well as median throughput.
+	
+	A cumulative ablation should measure direct transport, outgoing range mapping, incident range mapping, variance integrals, face reuse, adaptive bricks, integrated cross sections, response lookup and diagnostics suppression independently where feasible. Compare each configuration with a converged reference at matched physics, and plot throughput against error rather than step size alone. Include full-spectrum and region-specific relative errors, integrated yield, edge position and resonance shape. An additional fit study should compare objective values and recovered parameters at equal evaluation and wall-time budgets. These are proposed experiments; no unmeasured ablation results are claimed here.
+	
+	\section{Conclusion}
+	iBeamSim reorganizes deterministic IBA simulation around reusable integral transport, adaptive interval evaluation and cached reaction and detector calculations. The existing benchmarks demonstrate substantial workflow throughput relative to SIMNRA and more modest but controlled improvements over an already optimized native adaptive baseline. A matched-physics, accuracy-controlled evaluation is the next step toward establishing the generality of these gains.
+	
+	\begin{thebibliography}{9}
+		\bibitem{simnra} M. Mayer, \emph{SIMNRA User's Guide}, chapter 4, Max Planck Institute for Plasma Physics. \url{https://mam.home.ipp.mpg.de/SIMNRA-Users-Guide.pdf}.
+	\end{thebibliography}
 \end{document}

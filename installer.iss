@@ -10,9 +10,13 @@
 #endif
 #define BinDir AddBackslash(GuiBuildDir) + "Release\"
 #define StoppingDir AddBackslash(GuiBuildDir) + "physics_data\stopping\"
+#define DocumentationPdf SourcePath + "docs\ibeamsim\ibeamsim_docs.pdf"
 
-#if !FileExists(BinDir + AppExe) || !FileExists(BinDir + "template.isim") || !FileExists(BinDir + "ibeamsim_docs.pdf")
+#if !FileExists(BinDir + AppExe) || !FileExists(BinDir + "template.isim")
   #error Run compile_ibeamsimapp.bat before packaging.
+#endif
+#if !FileExists(DocumentationPdf)
+  #error The iBeamSim documentation PDF is missing.
 #endif
 #if !FileExists(BinDir + "Qt6Widgets.dll") || !FileExists(BinDir + "Qt6Network.dll") || !FileExists(BinDir + "platforms\qwindows.dll") || !FileExists(BinDir + "minion.dll")
   #error The Release bundle is missing Qt or Minion. Run compile_ibeamsimapp.bat.
@@ -54,7 +58,7 @@ Source: "{#BinDir}{#AppExe}"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#BinDir}*.dll"; DestDir: "{app}\bin"; Excludes: "Qt6*d.dll"; Flags: ignoreversion recursesubdirs
 Source: "{#BinDir}translations\*.qm"; DestDir: "{app}\bin\translations"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#BinDir}template.isim"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#BinDir}ibeamsim_docs.pdf"; DestDir: "{app}\bin"; Flags: ignoreversion
+Source: "{#DocumentationPdf}"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#StoppingDir}*.dat"; DestDir: "{app}\physics_data\stopping"; Flags: ignoreversion
 Source: "{#StoppingDir}SCOEF.95?"; DestDir: "{app}\physics_data\stopping"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
