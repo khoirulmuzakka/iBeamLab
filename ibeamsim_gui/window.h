@@ -4,7 +4,6 @@
 #include <ibeamfit/optimizer.h>
 
 #include <QFutureWatcher>
-#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QPointer>
 #include <atomic>
@@ -15,6 +14,7 @@
 class QCheckBox;
 class QDoubleSpinBox;
 class QDialog;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -57,6 +57,7 @@ private:
     std::pair<ibeamfit::Problem,ibeamcore::Experiment> makeFitProblem(bool atCurrentValues) const;
     ibeamfit::Options makeOptimizerOptions(const std::string &algorithm) const;
     void refreshFitParameters();
+    void updateFitSetupValue(std::string_view key,double value);
     bool syncFitLayers(bool rescale = false);
     void clearLayerFitValues(int layer = -1);
     void updateFreeParameterCount();
@@ -98,6 +99,8 @@ private:
     void importMeasured(const QString &path);
     void exportCsv();
     void error(const QString &);
+    void appendLog(const char *level,const QString &message);
+    void showLog();
     bool validFields();
     void refreshTitle();
 
@@ -130,7 +133,6 @@ private:
     std::shared_ptr<UncertaintyState> uncertaintyState_;
     std::shared_ptr<UncertaintyReport> uncertaintyReport_;
     QFutureWatcher<void> uncertaintyJob_;
-    QElapsedTimer lastFitUpdate_;
     unsigned revision_ = 0, runningRevision_ = 0;
     bool dirty_ = false, running_ = false;
 
@@ -142,7 +144,7 @@ private:
     SpectrumView *depthProfile_ = nullptr;
     QTabWidget *settings_ = nullptr;
     QTableWidget *fitRegions_ = nullptr, *fitParameters_ = nullptr;
-    QLabel *freeParameters_ = nullptr;
+    QGroupBox *fitParametersGroup_ = nullptr;
     QComboBox *fitOptimizer_ = nullptr;
     QSpinBox *fitBudget_ = nullptr, *fitWorkers_ = nullptr;
     QTimer *fitTimer_ = nullptr;
@@ -169,6 +171,9 @@ private:
     QAction *uncertaintyAction_ = nullptr;
     QPushButton *uncertaintyReportButton_ = nullptr;
     QTimer *uncertaintyTimer_ = nullptr;
+    QStringList logEntries_;
+    QDialog *logDialog_ = nullptr;
+    QTimer *logTimer_ = nullptr;
 };
 }
 

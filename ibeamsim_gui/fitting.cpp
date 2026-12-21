@@ -1,4 +1,5 @@
 ﻿#include "window.h"
+#include "spectrum_rate.h"
 
 #include <ibeamfit/optimizer.h>
 
@@ -30,7 +31,6 @@
 #include <charconv>
 #include <cmath>
 #include <mutex>
-#include <set>
 #include <thread>
 
 namespace ibeamsim_gui {
@@ -268,8 +268,9 @@ struct Window::FitState {
     const std::size_t budget;
     const FitClock::time_point started=FitClock::now();
     std::mutex mutex;
-    std::size_t displayedSpectra=0;
-    double displayedSeconds=0.;
+    SpectrumRate spectrumRate;
+    std::size_t loggedInvalid=0;
+    QStringList warnings;
     std::optional<ibeamfit::Result> best;
     ibeamfit::Progress progress;
     std::optional<FitClock::time_point> completed;
@@ -377,7 +378,8 @@ QWidget *Window::buildFitting() {
     });
     layout->addWidget(regionsGroup);
 
-    auto *boundsGroup=new QGroupBox("Parameters");
+    auto *boundsGroup=new QGroupBox("Parameters (0 free, 0 fixed)");
+    fitParametersGroup_=boundsGroup;
     auto *boundsLayout=new QVBoxLayout(boundsGroup);
     fitParameters_=makeTable({"Parameter","Fit?","Value","Low","High"});
     fitParameters_->setMinimumHeight(270);
@@ -389,9 +391,6 @@ QWidget *Window::buildFitting() {
     fitParameters_->horizontalHeaderItem(valueColumn)->setToolTip(
         "Initial guess for fitted parameters. The value is held fixed when Fit? is unchecked.");
     boundsLayout->addWidget(fitParameters_);
-    freeParameters_=new QLabel("Free parameters: 0");
-    freeParameters_->setToolTip("Each fitted layer composition contributes one fewer free parameter than its selected fractions.");
-    boundsLayout->addWidget(freeParameters_);
     layout->addWidget(boundsGroup,1);
     connect(fitRegions_,&QTableWidget::itemChanged,this,[this,store](QTableWidgetItem *item) {
         if (item->column()==1) {
@@ -421,14 +420,23 @@ QWidget *Window::buildFitting() {
         }
         updateFreeParameterCount();
         store();
-        if (item->column()==valueColumn &&
-            fitParameters_->item(item->row(),0)->data(Qt::UserRole).toString().startsWith("layer.")) {
-            try {
-                if (!syncFitLayers())
-                    plotStatus_->setText("Layer fractions must sum to 1 · Start fit to rescale");
-            } catch (const std::invalid_argument &exception) {
-                plotStatus_->setText(QString::fromUtf8(exception.what()));
+        if (item->column()!=valueColumn)
+            return;
+        const auto key=fitParameters_->item(item->row(),0)->data(Qt::UserRole).toString().toStdString();
+        if (!key.starts_with("layer.")) {
+            bool ok=false;
+            const double value=item->text().toDouble(&ok);
+            if (ok && std::isfinite(value)) {
+                updateFitSetupValue(key,value);
+                changed();
             }
+            return;
+        }
+        try {
+            if (!syncFitLayers())
+                plotStatus_->setText(QStringLiteral("Layer fractions must sum to 1 \u00B7 Start fit to rescale"));
+        } catch (const std::invalid_argument &exception) {
+            plotStatus_->setText(QString::fromUtf8(exception.what()));
         }
     });
     connect(fitOptimizer_,&QComboBox::currentIndexChanged,this,store);
@@ -450,6 +458,25 @@ void Window::refreshDefaultFitRegion() {
     for (int i=0;i<fitRegions_->rowCount();++i)
         if (auto *upper=fitRegions_->item(i,1);!upper->data(explicitValueRole).toBool())
             upper->setText(channels ? QString::number(channels-1) : "Last channel");
+}
+
+void Window::updateFitSetupValue(std::string_view key,double value) {
+    auto &section=key=="energy_kev" || key=="energy_spread_fwhm_kev"
+        ? project_.section({"setup","beam"})
+        : key=="resolution_fwhm_kev" ? project_.section({"setup","detector"})
+        : key=="particles_sr" ? project_.section({"setup","acquisition"})
+        : project_.section({"setup","detector","calibration"});
+    section.insert_or_assign(key,value);
+    if (key=="particles_sr")
+        section.erase("incident_particles");
+    const auto setupKey=QString::fromUtf8(key.data(),static_cast<qsizetype>(key.size()));
+    for (auto *field:settings_->widget(0)->findChildren<QLineEdit *>())
+        if (field->property("setupKey").toString()==setupKey) {
+            field->setText(precise(value));
+            field->setProperty("invalidField",false);
+            field->setStyleSheet({});
+            break;
+        }
 }
 
 void Window::refreshFitParameters() {
@@ -480,14 +507,17 @@ void Window::refreshFitParameters() {
                           (row.adjustable ? Qt::ItemIsEnabled : Qt::NoItemFlags));
         enabled->setCheckState(row.adjustable && stored["fit"].value_or(false) ? Qt::Checked : Qt::Unchecked);
         fitParameters_->setItem(index,1,enabled);
-        const auto initial=stored["value"].value_or(row.initial);
+        const bool layer=row.key.starts_with("layer.");
+        const auto initial=layer ? stored["value"].value_or(row.initial) : row.initial;
         const auto defaults=defaultBounds(row.style,initial);
         const auto add=[&](int column,const char *key,double fallback) {
             auto *item=new QTableWidgetItem(precise(stored[key].value_or(fallback)));
             item->setData(explicitValueRole,stored[key].is_value());
             fitParameters_->setItem(index,column,item);
         };
-        add(valueColumn,"value",row.initial);
+        auto *value=new QTableWidgetItem(precise(initial));
+        value->setData(explicitValueRole,layer && stored["value"].is_value());
+        fitParameters_->setItem(index,valueColumn,value);
         add(lowColumn,"low",defaults.minimum);
         add(highColumn,"high",defaults.maximum);
     }
@@ -575,19 +605,12 @@ void Window::clearLayerFitValues(int layer) {
 }
 
 void Window::updateFreeParameterCount() {
-    std::size_t selected=0;
-    std::set<QString> fittedLayers;
-    for (int i=0;i<fitParameters_->rowCount();++i) {
-        if (fitParameters_->item(i,1)->checkState()!=Qt::Checked)
-            continue;
-        ++selected;
-        const auto *label=fitParameters_->item(i,0);
-        if (static_cast<BoundStyle>(label->data(explicitValueRole).toInt())==BoundStyle::Fraction) {
-            const auto key=label->data(Qt::UserRole).toString();
-            fittedLayers.insert(key.left(key.lastIndexOf('.')));
-        }
-    }
-    freeParameters_->setText(QString("Free parameters: %1").arg(selected-fittedLayers.size()));
+    int selected=0;
+    const int rows=fitParameters_->rowCount();
+    for (int i=0;i<rows;++i)
+        if (fitParameters_->item(i,1)->checkState()==Qt::Checked)
+            ++selected;
+    fitParametersGroup_->setTitle(QString("Parameters (%1 free, %2 fixed)").arg(selected).arg(rows-selected));
 }
 
 void Window::remapFitLayers(int row,int shift) {
@@ -732,13 +755,14 @@ void Window::storeFittingSettings() {
         if (high<low || (fit && high==low))
             throw std::invalid_argument("Fitted parameters require Low < High.");
         toml::table row{{"fit",fit}};
-        if (fitParameters_->item(i,valueColumn)->data(explicitValueRole).toBool())
+        const auto key=fitParameters_->item(i,0)->data(Qt::UserRole).toString().toStdString();
+        if (key.starts_with("layer.") && fitParameters_->item(i,valueColumn)->data(explicitValueRole).toBool())
             row.insert("value",initial);
         if (fitParameters_->item(i,lowColumn)->data(explicitValueRole).toBool())
             row.insert("low",low);
         if (fitParameters_->item(i,highColumn)->data(explicitValueRole).toBool())
             row.insert("high",high);
-        parameters.insert(fitParameters_->item(i,0)->data(Qt::UserRole).toString().toStdString(),std::move(row));
+        parameters.insert(key,std::move(row));
     }
     saved.insert_or_assign("optimizer",fitOptimizer_->currentData().toString().toStdString());
     saved.insert_or_assign("max_evals",fitBudget_->value());
@@ -765,9 +789,10 @@ std::pair<ibeamfit::Problem,ibeamcore::Experiment> Window::makeFitProblem(bool a
     for (const auto &parameter:parameters) {
         const auto stored=settings["parameters"][parameter.key];
         const auto vary=stored["fit"].value_or(false);
-        if (!vary && !stored["value"].is_value())
+        const bool layer=parameter.key.starts_with("layer.");
+        if (!vary && (!layer || !stored["value"].is_value()))
             continue;
-        const auto initial=atCurrentValues ? parameter.initial : stored["value"].value_or(parameter.initial);
+        const auto initial=atCurrentValues || !layer ? parameter.initial : stored["value"].value_or(parameter.initial);
         const auto defaults=defaultBounds(parameter.style,initial);
         const ibeamcore::ParameterBounds bounds{stored["low"].value_or(defaults.minimum),
                                                stored["high"].value_or(defaults.maximum)};
@@ -853,6 +878,7 @@ void Window::startFit() {
         auto state=std::make_shared<FitState>(options.max_evaluations);
         state->captureElements=elements_->isChecked();
         fitState_=state;
+        appendLog("Info","Fit started");
         running_=true;
         simulateAction_->setEnabled(false);
         startFitAction_->setEnabled(false);
@@ -876,6 +902,14 @@ void Window::startFit() {
                                   options=std::move(options),workers]() mutable {
             try {
                 ibeamsim::IBeamEngine engine(snapshot.calculation(experiment,maximumBeamEnergy),workers);
+                QStringList warnings;
+                for (const auto &diagnostic:engine.preflight(experiment))
+                    if (diagnostic.severity==ibeamsim::DiagnosticSeverity::warning)
+                        warnings.append(QString::fromStdString(diagnostic.message));
+                {
+                    std::lock_guard lock(state->mutex);
+                    state->warnings=std::move(warnings);
+                }
                 auto predictor=std::make_shared<ibeamfit::SimulatorPredictor>(engine);
                 ibeamfit::Objective objective(std::move(problem),std::move(predictor));
                 double published=std::numeric_limits<double>::infinity();
@@ -919,7 +953,6 @@ void Window::startFit() {
                 state->completed=FitClock::now();
             }
         });
-        lastFitUpdate_.invalidate();
         fitTimer_->start();
     } catch (const std::exception &exception) {
         error(QString::fromUtf8(exception.what()));
@@ -962,11 +995,10 @@ void Window::setFitElementalCapture(bool enabled) {
 }
 
 void Window::updateFit() {
-    if (lastFitUpdate_.isValid() && lastFitUpdate_.elapsed()<1000)
-        return;
     std::optional<ibeamfit::Result> result;
     ibeamfit::Progress progress;
     QString failure, elementalError;
+    QStringList warnings;
     std::optional<FitClock::time_point> completed;
     {
         std::lock_guard lock(fitState_->mutex);
@@ -975,16 +1007,21 @@ void Window::updateFit() {
         completed=fitState_->completed;
         failure=fitState_->error;
         elementalError=fitState_->elementalError;
+        warnings.swap(fitState_->warnings);
+    }
+    for (const auto &warning:warnings)
+        appendLog("Warning",warning);
+    if (progress.invalid>fitState_->loggedInvalid) {
+        appendLog("Warning",QString("Fit skipped %1 invalid candidates (%2 total).")
+            .arg(progress.invalid-fitState_->loggedInvalid).arg(progress.invalid));
+        fitState_->loggedInvalid=progress.invalid;
     }
     const bool finished=completed.has_value();
     const double seconds=std::chrono::duration<double>(completed.value_or(FitClock::now())-fitState_->started).count();
     const double rate=seconds>0. ? static_cast<double>(progress.spectra)/seconds : 0.;
     const auto locale=QLocale();
     const auto average=locale.toString(rate,'f',rate>0. && rate<10. ? 1 : 0);
-    const double interval=seconds-fitState_->displayedSeconds;
-    const auto recent=interval>0. ? (progress.spectra-fitState_->displayedSpectra)/interval : 0.;
-    fitState_->displayedSpectra=progress.spectra;
-    fitState_->displayedSeconds=seconds;
+    const auto recent=fitState_->spectrumRate.current(seconds,progress.spectra);
     const auto rates=QString("%1 / %2 spectra/s (current / avg)")
         .arg(locale.toString(recent,'f',recent>0. && recent<10. ? 1 : 0),average);
     const auto evaluations=locale.toString(static_cast<qulonglong>(progress.evaluations));
@@ -993,22 +1030,13 @@ void Window::updateFit() {
     if (result && result->feasible()) {
         const auto &experiment=result->experiment;
         const auto &m=experiment.setup.measurements.front();
-        auto write=[this](Key path,const char *key,double value) {
-            auto &section=project_.section(path);
-            if (section[key].value<double>()==value)
-                return;
-            section.insert_or_assign(key,value);
-            for (auto *field:settings_->widget(0)->findChildren<QLineEdit *>())
-                if (field->property("setupKey").toString()==QString::fromLatin1(key))
-                    field->setText(precise(value));
-        };
-        write({"setup","beam"},"energy_kev",m.beam.energy);
-        write({"setup","beam"},"energy_spread_fwhm_kev",m.beam.spread);
-        write({"setup","detector"},"resolution_fwhm_kev",m.detector.resolution);
-        write({"setup","detector","calibration"},"offset_kev",m.detector.calibrationOffset);
-        write({"setup","detector","calibration"},"linear_kev_per_channel",m.detector.calibrationLinear);
-        write({"setup","detector","calibration"},"quadratic_kev_per_channel2",m.detector.calibrationQuadratic);
-        write({"setup","acquisition"},"particles_sr",m.acquisition.effective_particles_sr());
+        updateFitSetupValue("energy_kev",m.beam.energy);
+        updateFitSetupValue("energy_spread_fwhm_kev",m.beam.spread);
+        updateFitSetupValue("resolution_fwhm_kev",m.detector.resolution);
+        updateFitSetupValue("offset_kev",m.detector.calibrationOffset);
+        updateFitSetupValue("linear_kev_per_channel",m.detector.calibrationLinear);
+        updateFitSetupValue("quadratic_kev_per_channel2",m.detector.calibrationQuadratic);
+        updateFitSetupValue("particles_sr",m.acquisition.effective_particles_sr());
         if (readLayers(project_.section({"sample"}))!=experiment.sample.layers) {
             toml::array rows;
             for (const auto &layer:experiment.sample.layers)
@@ -1031,7 +1059,6 @@ void Window::updateFit() {
         refreshTitle();
         refreshCatalog();
         refreshPlot();
-        lastFitUpdate_.start();
     }
     if (!finished) {
         const auto budget=fitState_->budget;
@@ -1057,6 +1084,9 @@ void Window::updateFit() {
             .arg(status,average+" spectra/s",fitDuration(seconds),locale.toString(static_cast<qulonglong>(progress.spectra)),chiSquared);
         plotStatus_->setText(elementalError.isEmpty() ? summary : summary+" · Elemental calculation failed");
         plotStatus_->setToolTip(elementalError.isEmpty() ? summary : summary+"\n"+elementalError);
+        appendLog("Info",summary);
+        if (!elementalError.isEmpty())
+            appendLog("Error",elementalError);
         if (failed)
             error(failure.isEmpty() ? "The fit did not produce a feasible solution." : failure);
     }
@@ -1091,13 +1121,26 @@ bool Window::smokeFit(const fs::path &destination) {
             fitParameters_->item(i,valueColumn)->setText(precise(fixedFwhm));
         }
     }
+    if (std::abs(project_.experiment().setup.measurements.front().acquisition.effective_particles_sr()/exposure-.95)>1e-12)
+        return false;
+    for (auto *field:settings_->widget(0)->findChildren<QLineEdit *>())
+        if (field->property("setupKey").toString()=="particles_sr") {
+            field->setText(precise(.96*exposure));
+            QMetaObject::invokeMethod(field,"editingFinished");
+            break;
+        }
+    for (int i=0;i<fitParameters_->rowCount();++i)
+        if (fitParameters_->item(i,0)->data(Qt::UserRole).toString()=="particles_sr" &&
+            fitParameters_->item(i,valueColumn)->text()!=precise(.96*exposure))
+            return false;
     fitOptimizer_->setCurrentIndex(fitOptimizer_->findData("NelderMead"));
     auto *locality=settings_->findChild<QLineEdit *>("optimizer.NelderMead.locality_factor");
     if (!locality || settings_->tabText(settings_->count()-2)!="Optimizer" || fitOptimizer_->count()!=9)
         return false;
     locality->setText("0.08");
     fitBudget_->setValue(80);
-    if (freeParameters_->text()!="Free parameters: 1" || !elements_->isChecked())
+    if (fitParametersGroup_->title()!=QString("Parameters (1 free, %1 fixed)").arg(fitParameters_->rowCount()-1) ||
+        !elements_->isChecked())
         return false;
     startFit();
     if (!running_ || !settings_->isEnabled() || !layerList_->isEnabled() ||
@@ -1122,6 +1165,10 @@ bool Window::smokeFit(const fs::path &destination) {
         fitted.detector.resolution!=fixedFwhm || !curves_.contains("Cu-Contribution") ||
         !plotStatus_->text().contains("spectra/s avg") || !plotStatus_->text().contains("Elapsed"))
         return false;
+    for (int i=0;i<fitParameters_->rowCount();++i)
+        if (fitParameters_->item(i,0)->data(Qt::UserRole).toString()=="particles_sr" &&
+            fitParameters_->item(i,valueColumn)->text()!=precise(fitted.acquisition.effective_particles_sr()))
+            return false;
     if (!smokeUncertainty())
         return false;
     auto copy=project_;
@@ -1144,7 +1191,7 @@ bool Window::smokeFit(const fs::path &destination) {
         fit["optimizer_settings"]["NelderMead"]["locality_factor"].value_or(0.)==.08 &&
         fit["n_threads"].value_or(0)==fitWorkers_->value() &&
         fit["parameters"]["particles_sr"]["fit"].value_or(false) &&
-        std::abs(fit["parameters"]["particles_sr"]["value"].value_or(0.)/exposure-.95)<1e-12 &&
+        std::abs(saved.experiment().setup.measurements.front().acquisition.effective_particles_sr()/exposure-1.1)<1e-3 &&
         fit["result"]["evaluations"].value_or(0)>1;
 }
 } // namespace ibeamsim_gui

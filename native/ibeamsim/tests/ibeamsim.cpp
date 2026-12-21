@@ -185,6 +185,11 @@ void test_asymmetric_straggling() {
 
     const sim::LabCrossSectionTable sloped(reaction, query.detected, 180.,
                                           {{1500., 8.}, {1900., 12.}}, "affine fixture");
+    const auto smoothRegions=sim::reaction_moments::compile_smooth_regions(sloped,query,0,knots,{});
+    require(smoothRegions.size()==1 && smoothRegions.front().lower==1500. &&
+            smoothRegions.front().upper==1900. &&
+            std::abs(smoothRegions.front().at(1730.)-sloped.tabulated_value(1730.))<1e-12,
+            "compiled smooth regions preserve affine data and end at its coverage boundaries");
     for (double upper : {1702., 3000.}) {
         const auto reference = sim::reaction_moments::integrate_asymmetric(
             sloped, query, 0, 100., -400., 10., upper, knots);

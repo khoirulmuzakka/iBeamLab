@@ -17,7 +17,7 @@ or a CMake package selected with `Minion_DIR`. The output is
 
 Run the executable with a path to an `.isim` file or open one from File.
 The About menu opens the bundled PDF and checks for stable releases on GitHub.
-Use a tag such as `v0.1.0` for a release, matching this app's `version.txt`.
+Use a tag such as `v1.0.1` for a release, matching this app's `version.txt`.
 F6 simulates the current sample. Check **Elemental spectra** before simulating
 to capture the pre-pileup element contributions. Smoothing affects display
 only. CSV export writes the original counts.

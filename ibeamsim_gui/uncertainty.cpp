@@ -1,4 +1,5 @@
 ﻿#include "window.h"
+#include "spectrum_rate.h"
 #include "uncertainty_report.h"
 
 #include <uncertainty.h>
@@ -86,8 +87,7 @@ struct Window::UncertaintyState {
     std::stop_source stop;
     std::atomic_size_t finished=0, spectra=0;
     Clock::time_point started=Clock::now();
-    std::size_t displayedSpectra=0;
-    double displayedSeconds=0.;
+    SpectrumRate spectrumRate;
     std::shared_ptr<UncertaintyReport> report;
     QString failure;
 
@@ -341,6 +341,7 @@ void Window::startUncertainty() {
         }
 
         uncertaintyState_=state;
+        appendLog("Info","Uncertainty analysis started");
         running_=true;
         simulateAction_->setEnabled(false);
         startFitAction_->setEnabled(false);
@@ -352,7 +353,8 @@ void Window::startUncertainty() {
         plotStatus_->setText("Preparing uncertainty analysis…");
         if (!uncertaintyTimer_) {
             uncertaintyTimer_=new QTimer(this);
-            uncertaintyTimer_->setInterval(500);
+            uncertaintyTimer_->setTimerType(Qt::PreciseTimer);
+            uncertaintyTimer_->setInterval(1000);
             connect(uncertaintyTimer_,&QTimer::timeout,this,[this]{updateUncertainty();});
         }
         uncertaintyTimer_->start();
@@ -415,10 +417,8 @@ void Window::updateUncertainty() {
     auto &state=*uncertaintyState_;
     const auto elapsed=std::chrono::duration<double>(Clock::now()-state.started).count();
     const auto spectra=state.spectra.load();
-    const auto recent=(spectra-state.displayedSpectra)/std::max(.001,elapsed-state.displayedSeconds);
-    state.displayedSpectra=spectra;
-    state.displayedSeconds=elapsed;
-    const double average=spectra/std::max(.001,elapsed);
+    const auto recent=state.spectrumRate.current(elapsed,spectra);
+    const double average=elapsed>0. ? spectra/elapsed : 0.;
     const QLocale locale;
     const auto rate=QString("%1 / %2 spectra/s (current / avg)")
         .arg(locale.toString(recent,'f',recent>0. && recent<10. ? 1 : 0),
@@ -450,6 +450,8 @@ void Window::finishUncertainty() {
         error(state->failure);
     } else if (state->report) {
         uncertaintyReport_=std::move(state->report);
+        for (const auto &warning:uncertaintyReport_->warnings)
+            appendLog("Warning",warning);
         saveUncertaintyReport(project_,*uncertaintyReport_);
         dirty_=true;
         refreshTitle();
@@ -459,8 +461,10 @@ void Window::finishUncertainty() {
         plotStatus_->setText(QString("%1 · %2 spectra/s avg · Elapsed %3 s%4").arg(uncertaintyReport_->summary)
             .arg(state->spectra.load()/std::max(.001,elapsed),0,'f',0).arg(elapsed,0,'f',1)
             .arg(uncertaintyReport_->warnings.isEmpty() ? "" : " · See report warnings"));
+        appendLog("Info",plotStatus_->text());
     } else {
         plotStatus_->setText("Uncertainty analysis stopped");
+        appendLog("Info",plotStatus_->text());
     }
 }
 

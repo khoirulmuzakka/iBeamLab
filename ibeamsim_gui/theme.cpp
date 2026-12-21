@@ -62,8 +62,13 @@ void applyTheme(bool dark) {
                                border: 1px solid palette(mid); padding: 3px 4px; }
         QTreeView::item, QListView::item { min-height: 23px; }
         QTreeView::item:selected, QListView::item:selected { background: palette(highlight); color: palette(highlighted-text); }
-        QTabBar::tab { background: palette(alternate-base); padding: 7px 14px; margin-right: 2px; }
-        QTabBar::tab:selected { background: palette(base); color: palette(link); }
+        QTabWidget::pane { border: none; }
+        QTabBar::tab { background: transparent; color: palette(window-text);
+                       border: 1px solid transparent; border-radius: 8px;
+                       padding: 6px 7px; margin: 3px 2px 4px; }
+        QTabBar::tab:hover:!selected { background: palette(alternate-base); }
+        QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }
+        QTabBar::tab:focus { border-color: palette(mid); }
         QStatusBar#plotStatusBar { background: transparent; border: none; }
         QStatusBar#plotStatusBar::item { border: none; }
         QStatusBar#plotStatusBar, QStatusBar#plotStatusBar QLabel { font-size: 9pt; }

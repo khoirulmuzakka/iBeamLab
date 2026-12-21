@@ -433,9 +433,11 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     const bool asymmetric = settings.straggling.distribution == StragglingDistribution::asymmetric_gaussian;
     const bool electronicSkew = has_electronic_skew(settings);
     const bool lookupWeighting = settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup;
-    const bool prepareWeighting = lookupWeighting ||
-        (settings.crossSection.weighting != CrossSectionWeighting::fast &&
-         settings.crossSection.smoothWeighting.value_or(false));
+    const bool accurateWeighting = settings.crossSection.weighting != CrossSectionWeighting::fast;
+    const bool smoothWeighting = settings.crossSection.smoothWeighting.value_or(lookupWeighting);
+    const bool prepareWeighting = accurateWeighting &&
+        (settings.crossSection.compileWeightingSchedule || smoothWeighting ||
+         (lookupWeighting && settings.crossSection.cacheWeightedMoments && !asymmetric));
     if (prepareWeighting)
         work.reactionLookup.prepare(crossSectionOwner);
     const auto foil = std::find_if(experiment.sample.foils.begin(), experiment.sample.foils.end(),
@@ -626,7 +628,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                         for (unsigned branch = 0; branch < branches; ++branch)
                             target.weightingLookup[branch] = &work.reactionLookup.surface(
                                 query, branch, settings.transport.cutoffKeV, crossSection,
-                                settings.crossSection.compileWeightingSchedule);
+                                settings.crossSection.compileWeightingSchedule,smoothWeighting);
                     } else if (accurate) {
                         auto &knots = target.weightingKnots;
                         crossSection.append_weighting_knots(channel, detected, cosLab, knots);
@@ -1340,17 +1342,15 @@ void render_ejectile(const IBeamEngine &simulator, const CalculationSettings &se
 
 template <bool scatter>
 bool render_smooth_weighted_brick(const IBeamEngine &simulator, const CalculationSettings &settings,
-                                  const Ejectile &job, std::span<const double> knots) {
+                                  const Ejectile &job) {
     const auto &brick = *job.brick;
     const auto &path = *brick.path;
     const auto &target = *job.target;
-    if (!settings.crossSection.smoothWeighting.value_or(
-            settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup) ||
-        !target.weightingLookup[job.branch])
+    const auto *surface = target.weightingLookup[job.branch];
+    if (!surface || surface->smoothRegions.empty())
         return false;
     const double cutoff = settings.transport.cutoffKeV;
     const double low = brick.rear.energy, high = brick.front.energy;
-    const double origin = std::midpoint(low, high);
     const auto extent = [&](double variance, double third) {
         const auto shape = straggling_shape::TwoPieceNormal::from_moments(0., variance, third);
         return std::max(8. * shape.lowSigma - shape.mode, 8. * shape.highSigma + shape.mode);
@@ -1360,74 +1360,21 @@ bool render_smooth_weighted_brick(const IBeamEngine &simulator, const Calculatio
     // Guard the middle as well because standardized skew is nonlinear in variance.
     const double centerExtent = extent(std::midpoint(brick.front.variance, brick.rear.variance),
                                        std::midpoint(brick.front.third, brick.rear.third));
-    const double radius = (high - low) / 2. + std::max({frontExtent, backExtent, centerExtent}) +
-                          .02 * centerExtent;
-    const double start = origin - radius, end = origin + radius;
-    const auto firstKnot = std::upper_bound(knots.begin(), knots.end(), start);
-    const auto lastKnot = std::lower_bound(firstKnot, knots.end(), end);
-    if (!(radius > 0.) || start <= cutoff || radius > .15 * origin || lastKnot - firstKnot > 64)
+    const double margin = std::max({frontExtent, backExtent, centerExtent}) + .02 * centerExtent;
+    if (low - margin <= cutoff)
         return false;
-    const auto &boundaries = target.weightingLookup[0]->boundaries;
-    const auto boundary = std::lower_bound(boundaries.begin(), boundaries.end(), start);
-    if (boundary != boundaries.end() && *boundary <= end)
-        return false;
-    // A nonelastic branch is only smooth on an open kinematic interval.
-    if (!target.elastic && firstKnot != lastKnot)
-        return false;
-    // Only the built-in providers have known behavior between their knots.
-    const bool rutherford = dynamic_cast<const RutherfordCrossSection *>(&path.crossSection);
-    const bool r33 = dynamic_cast<const R33CrossSection *>(&path.crossSection);
-    const auto *direct = dynamic_cast<const LabCrossSectionTable *>(&path.crossSection);
-    if (!rutherford && !r33 && !direct)
-        return false;
-    if (direct && firstKnot != lastKnot)
-        return false;
-    auto query = CrossSectionQuery{target.channel, path.detected, origin, path.cosLab,
-                                   job.solution, target.atOneKeV.size, path.screening};
-    const auto xs = [&](double energy) {
-        query.energyKeV = energy;
-        if (target.elastic) {
-            query.solution.energyKeV = job.solution.energyKeV * energy;
-        } else {
-            const auto solutions = two_body(target.channel, path.detected, energy, path.cosLab);
-            if (job.branch >= solutions.size)
-                return 0.;
-            query.branchCount = solutions.size;
-            query.solution = solutions.values[job.branch];
-        }
-        return path.crossSection.weighting_value(query);
-    };
-    const double left = xs(start), middle = xs(origin), right = xs(end);
-    if (!(middle > 0.) || !(std::min(left, right) >= .6 * middle) ||
-        !(std::max(left, right) <= 1.5 * middle))
-        return false;
-    const double slope = .5 * (right - left);
-    const double curvature = .5 * (right + left) - middle;
-    const auto polynomial = [&](double energy) {
-        const double x = (energy - origin) / radius;
-        return middle + x * (slope + x * curvature);
-    };
-    const auto agrees = [&](double energy) {
-        const double reference = xs(energy);
-        return std::abs(polynomial(energy) - reference) <= .00075 * reference;
-    };
-    double previous = start;
-    for (auto k = firstKnot; k != lastKnot; ++k) {
-        if (!agrees(*k) || (*k - previous > .25 * radius && !agrees(std::midpoint(previous, *k))))
-            return false;
-        previous = *k;
-    }
-    if ((end - previous > .25 * radius && !agrees(std::midpoint(previous, end))) ||
-        (firstKnot == lastKnot && (!agrees(origin - radius * .5) || !agrees(origin + radius * .5))))
+    const auto region = std::upper_bound(surface->smoothRegions.begin(), surface->smoothRegions.end(), high + margin,
+        [](double energy, const reaction_moments::SmoothRegion &item) { return energy < item.upper; });
+    if (region == surface->smoothRegions.end() || region->lower >= low - margin)
         return false;
 
     const auto evaluate = [&](double position) {
         const double energy = brick.energy_at(position);
         const double variance = std::lerp(brick.front.variance, brick.rear.variance, position);
         const double third = path.asymmetric ? std::lerp(brick.front.third, brick.rear.third, position) : 0.;
-        return reaction_moments::local_quadratic(energy, variance, third, radius,
-                                                 polynomial(energy - radius), polynomial(energy),
-                                                 polynomial(energy + radius), cutoff, path.incidentUpper);
+        return reaction_moments::local_quadratic(energy, variance, third, region->radius,
+                                                 region->at(energy - region->radius), region->at(energy),
+                                                 region->at(energy + region->radius), cutoff, path.incidentUpper);
     };
     auto &rear = target.smoothRearFaces[job.branch];
     const bool reuse = rear.brick != 0 && rear.brick == brick.sequence - 1;
@@ -1491,7 +1438,7 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
         }
         for (unsigned branch = 0; branch < branches; ++branch) {
             Ejectile job{&brick, &target, target.elastic ? target.atOneKeV.values[branch] : KinematicSolution{}, branch};
-            if (render_smooth_weighted_brick<scatter>(simulator, settings, job, knots))
+            if (render_smooth_weighted_brick<scatter>(simulator, settings, job))
                 continue;
             const auto sample = [&](double position) -> Sample {
                 const double incident = brick.energy_at(position);

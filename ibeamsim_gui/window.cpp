@@ -1,4 +1,5 @@
 #include "window.h"
+#include "spectrum_rate.h"
 #include "theme.h"
 #include "sigmacalc.h"
 #include "about.h"
@@ -16,6 +17,8 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDateTime>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDoubleSpinBox>
@@ -68,6 +71,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTextStream>
+#include <QTextCursor>
 #include <QStringDecoder>
 #include <QToolTip>
 #include <QTreeWidget>
@@ -135,7 +139,7 @@ private:
     std::vector<std::pair<QAction *,QStyle::StandardPixmap>> icons_;
 };
 
-enum class ToolGlyph { importSpectrum, calculate, fit, uncertainty, sampleView };
+enum class ToolGlyph { importSpectrum, calculate, fit, uncertainty, sampleView, log };
 
 QIcon toolIcon(ToolGlyph glyph) {
     QPixmap pixmap(56,56);
@@ -173,6 +177,11 @@ QIcon toolIcon(ToolGlyph glyph) {
     case ToolGlyph::sampleView:
         stroke({{2.5,3.},{2.5,17.},{17.5,17.}});
         stroke({{4.5,6.},{8.5,6.},{8.5,10.},{12.5,10.},{12.5,13.},{17.5,13.}});
+        break;
+    case ToolGlyph::log:
+        painter.drawRoundedRect(QRectF(4.,2.,12.,16.),1.5,1.5);
+        for (double y : {6.,10.,14.})
+            painter.drawLine(QPointF(7.,y),QPointF(13.,y));
         break;
     }
     return QIcon(pixmap);
@@ -645,6 +654,12 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
     sampleViewAction_=new QAction("Switch sample view",this);
     sampleViewAction_->setCheckable(true);
     addTool(sampleViewAction_,toolIcon(ToolGlyph::sampleView),"Show depth profile");
+    auto *toolbarSpace=new QWidget(tools);
+    toolbarSpace->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Expanding);
+    tools->addWidget(toolbarSpace);
+    auto *logAction=new QAction("Log",this);
+    addTool(logAction,toolIcon(ToolGlyph::log),"Show log");
+    connect(logAction,&QAction::triggered,this,[this]{showLog();});
     connect(&uncertaintyJob_,&QFutureWatcher<void>::finished,this,[this]{finishUncertainty();});
     auto *about = menus->addIconMenu("&About",QStyle::SP_MessageBoxInformation);
     about->addAction("About iBeamSim",this,[this] {
@@ -670,6 +685,8 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
             catalog_.entries.clear();
         catalogStatus_->setText(cancelled ? "Scan cancelled" :
             QString("%1 supported tables · %2 skipped").arg(catalog_.entries.size()).arg(catalog_.diagnostics.size()));
+        for (const auto &diagnostic:catalog_.diagnostics)
+            appendLog("Warning",diagnostic);
         diagnostics_->setEnabled(!catalog_.diagnostics.empty());
         refreshCatalog();
     });
@@ -706,6 +723,7 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         uncertaintyAction_->setEnabled(true);
         if (cancelled) {
             plotStatus_->setText("Calculation stopped");
+            appendLog("Info",plotStatus_->text());
             return;
         }
         if (!output.error.isEmpty()) {
@@ -731,8 +749,10 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
                 output.result.probed_depths.end()))+" × 10¹⁵ atoms/cm²";
         status+=simulationFitScore();
         for (const auto &diagnostic:output.result.diagnostics)
-            if (diagnostic.severity==ibeamsim::DiagnosticSeverity::warning)
+            if (diagnostic.severity==ibeamsim::DiagnosticSeverity::warning) {
                 simulationWarnings_ << qtext(diagnostic.message);
+                appendLog("Warning",qtext(diagnostic.message));
+            }
         if (!simulationWarnings_.empty()) {
             plotWarnings_->setText(simulationWarnings_.size()==1 ? "1 cross-section warning…"
                 : QString("%1 cross-section warnings…").arg(simulationWarnings_.size()));
@@ -740,6 +760,7 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         }
         plotStatus_->setText(status);
         plotStatus_->setToolTip(status);
+        appendLog("Info",status);
     });
     uncertaintyReport_=readUncertaintyReport(project_);
     buildUi();
@@ -769,7 +790,6 @@ void Window::buildUi() {
     settings_ = new QTabWidget;
     settings_->setUsesScrollButtons(false);
     settings_->setElideMode(Qt::ElideRight);
-    settings_->tabBar()->setStyleSheet("QTabBar::tab { padding: 7px 8px; }");
     settings_->addTab(buildSettings(false),"Setup");
     settings_->addTab(buildSettings(true),"Calculation");
     settings_->addTab(buildFitting(),"Fitting");
@@ -827,7 +847,9 @@ QWidget *Window::buildSettings(bool calculation) {
             form->addRow(label,editor);
             return editor;
         } else {
-            const auto value = numeric ? (table.contains(key) ? number(table[key].value_or(0.)) : initial)
+            const auto value = numeric ? (table.contains(key)
+                                           ? QString::number(table[key].value_or(0.),'g',calculation ? 10 : 16)
+                                           : initial)
                                        : qtext(table[key].value_or(initial.toStdString()));
             auto *editor = new QLineEdit(value);
             editor->setProperty("configField",true);
@@ -856,6 +878,8 @@ QWidget *Window::buildSettings(bool calculation) {
                 }
                 if (std::string_view(key)=="scattering_angle_deg" && angle_)
                     angle_->setValue(value);
+                if (!calculation && std::string_view(key)=="particles_sr")
+                    table.erase("incident_particles");
                 if (!calculation)
                     refreshFitParameters();
                 changed();
@@ -908,7 +932,12 @@ QWidget *Window::buildSettings(bool calculation) {
         detector->addRow(foil);
         connect(foil,&QPushButton::clicked,this,[this]{editFoil();});
         auto *dose=group("Exposure","exposure");
-        field(dose,"Particles·sr",{"setup","acquisition"},"particles_sr","");
+        auto *particlesSr=field(dose,"Particles·sr",{"setup","acquisition"},"particles_sr","0");
+        const auto &acquisition=std::as_const(project_).section({"setup","acquisition"});
+        if (const auto particles=acquisition["incident_particles"].value<double>()) {
+            const auto solidAngle=std::as_const(project_).section({"setup","detector"})["solid_angle_sr"].value_or(0.);
+            qobject_cast<QLineEdit *>(particlesSr)->setText(QString::number(*particles*solidAngle,'g',16));
+        }
         field(dose,"Real time (s)",{"setup","acquisition"},"real_time_s","0");
         field(dose,"Live time (s)",{"setup","acquisition"},"live_time_s","0");
     } else {
@@ -2594,10 +2623,55 @@ void Window::refreshTitle() {
 }
 
 void Window::error(const QString &message) {
+    appendLog("Error",message);
     QWidget *parent = this;
     if (catalogDialog_ && catalogDialog_->isVisible())
         parent = catalogDialog_;
     QMessageBox::warning(parent,"iBeamSim",message);
+}
+
+void Window::appendLog(const char *level,const QString &message) {
+    logEntries_.append(QString("%1 [%2] %3").arg(
+        QDateTime::currentDateTime().toString("HH:mm:ss"),QString::fromLatin1(level),message));
+}
+
+void Window::showLog() {
+    if (!logDialog_) {
+        logDialog_=new QDialog(this);
+        logDialog_->setWindowTitle("iBeamSim Log");
+        logDialog_->resize(760,420);
+        auto *layout=new QVBoxLayout(logDialog_);
+        auto *text=new QPlainTextEdit(logDialog_);
+        text->setReadOnly(true);
+        text->setPlainText(logEntries_.join(QLatin1Char('\n')));
+        text->moveCursor(QTextCursor::End);
+        layout->addWidget(text,1);
+        auto *actions=new QDialogButtonBox(QDialogButtonBox::Close,logDialog_);
+        auto *copy=actions->addButton("Copy all",QDialogButtonBox::ActionRole);
+        layout->addWidget(actions);
+        connect(copy,&QPushButton::clicked,logDialog_,[this] {
+            QApplication::clipboard()->setText(logEntries_.join('\n'));
+        });
+        connect(actions,&QDialogButtonBox::rejected,logDialog_,&QDialog::hide);
+        logTimer_=new QTimer(logDialog_);
+        logTimer_->setTimerType(Qt::PreciseTimer);
+        logTimer_->setInterval(1000);
+        const auto refresh=[this,text,count=logEntries_.size()]() mutable {
+            if (!logDialog_->isVisible() || count==logEntries_.size())
+                return;
+            auto *bar=text->verticalScrollBar();
+            const auto previous=bar->value();
+            const bool follow=previous==bar->maximum();
+            text->appendPlainText(logEntries_.mid(count).join('\n'));
+            count=logEntries_.size();
+            bar->setValue(follow ? bar->maximum() : previous);
+        };
+        connect(logTimer_,&QTimer::timeout,logDialog_,refresh);
+        logTimer_->start();
+    }
+    logDialog_->show();
+    logDialog_->raise();
+    logDialog_->activateWindow();
 }
 
 bool Window::validFields() {
@@ -2748,6 +2822,7 @@ void Window::simulate() {
     plotWarnings_->hide();
     plotStatus_->setToolTip({});
     plotStatus_->setText("Calculating…");
+    appendLog("Info","Spectrum calculation started");
     simulationJob_.setFuture(QtConcurrent::run([snapshot=project_,capture=elements_->isChecked(),token=simulationStop_->get_token()] {
         Simulation output;
         try {
@@ -2902,6 +2977,35 @@ void Window::exportCsv() {
 }
 
 bool Window::smokeTest() {
+    SpectrumRate rate;
+    if (rate.current(1.,10)!=10. || rate.current(4.,40)!=10. ||
+        rate.current(6.,90)!=16. || std::abs(rate.current(7.,100)-16.)>1e-12)
+        return false;
+    settings_->setCurrentIndex(1);
+    auto *page=qobject_cast<QScrollArea *>(settings_->currentWidget());
+    auto *combo=page ? page->findChild<QComboBox *>("crossSectionWeighting") : nullptr;
+    if (!combo)
+        return false;
+    const int selection=combo->currentIndex();
+    auto *bar=page->verticalScrollBar();
+    const int vertical=bar->value();
+    bar->setValue(bar->minimum());
+    const QPointF position=combo->rect().center();
+    QWheelEvent wheel(position,combo->mapToGlobal(position),{},QPoint(0,-120),
+                      Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+    QCoreApplication::sendEvent(combo,&wheel);
+    if (combo->currentIndex()!=selection ||
+        (bar->maximum()>bar->minimum() && bar->value()==bar->minimum()))
+        return false;
+    bar->setValue(vertical);
+    const auto workers=fitWorkers_->value();
+    const QPointF spinPosition=fitWorkers_->rect().center();
+    QWheelEvent spinWheel(spinPosition,fitWorkers_->mapToGlobal(spinPosition),{},QPoint(0,120),
+                          Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+    QCoreApplication::sendEvent(fitWorkers_,&spinWheel);
+    if (fitWorkers_->value()!=workers)
+        return false;
+    settings_->setCurrentIndex(0);
     if (findChildren<QStatusBar *>().size()!=1 || plotStatus_->parentWidget()!=statusBar())
         return false;
     auto *geometryButton=findChild<QPushButton *>("detectorGeometry");
@@ -2948,6 +3052,11 @@ bool Window::smokeTest() {
         calculationLoop.exec();
     if (running_ || stopCalculationAction_->isEnabled() || plotStatus_->text()!="Calculation stopped")
         return false;
+    showLog();
+    const auto *logged=logDialog_->findChild<QPlainTextEdit *>();
+    if (!logged || !logged->isReadOnly() || !logged->toPlainText().contains("Calculation stopped"))
+        return false;
+    logDialog_->hide();
     // Exercise the same project mapping, engine entry point, and widgets used by F6.
     const auto experiment=project_.experiment();
     experiment.validate();

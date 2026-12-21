@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "ibeamlab"
-version = "0.1.0"
+version = "1.0.1"
 description = "A unified framework for ion-beam simulation and analysis, ML model training, and deployment in Python and C++"
 readme = "README.md"
 requires-python = ">=3.10"

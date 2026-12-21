@@ -28,6 +28,8 @@
 AppId={{F2D9663C-6C1C-4B6B-B17B-B27DA1729BB6}
 AppName={#AppName}
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.0
+VersionInfoProductVersion={#AppVersion}
 AppPublisher=iBeamLab contributors
 DefaultDirName={commonpf64}\{#AppName}
 DefaultGroupName={#AppName}
