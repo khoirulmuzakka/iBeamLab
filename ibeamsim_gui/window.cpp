@@ -1,5 +1,6 @@
 #include "window.h"
 #include "theme.h"
+#include "sigmacalc.h"
 #include "about.h"
 #include "element_picker.h"
 #include "uncertainty_report.h"
@@ -15,6 +16,7 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QEventLoop>
@@ -38,6 +40,10 @@
 #include <QPainter>
 #include <QTimer>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
+#include <QStandardPaths>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <array>
 #include <limits>
 #include <numbers>
@@ -1589,6 +1595,9 @@ QWidget *Window::buildCatalog() {
     auto *choose = button(tools,"R33 folder…"), *rescan = button(tools,"Scan");
     connect(choose,&QPushButton::clicked,this,[this]{scan(true);});
     connect(rescan,&QPushButton::clicked,this,[this]{scan(false);});
+    auto *sigmaCalc=button(tools,QStringLiteral("Fetch SigmaCalc\u2026"));
+    sigmaCalc->setToolTip("Download evaluated cross sections for the current beam and detector angle.");
+    connect(sigmaCalc,&QPushButton::clicked,this,[this]{downloadSigmaCalc();});
     folder_=new QLabel(qtext(cross["r33_folder"].value_or(std::string("No folder selected"))));
     folder_->setWordWrap(true);
     layout->addWidget(folder_);
@@ -2276,6 +2285,174 @@ void Window::updateRange(bool remove) {
     crossSectionsChanged();
 }
 
+void Window::downloadSigmaCalc() {
+    if (catalogJob_.isRunning())
+        return;
+    try {
+        const auto experiment=project_.experiment();
+        const auto &measurement=experiment.setup.measurements.front();
+        if (std::as_const(project_).section({"calculation"})["detected_product"].value_or("")==
+            std::string_view("target_recoil"))
+            throw std::invalid_argument("SigmaCalc retrieval currently supports detection of the scattered projectile or reaction ejectile.");
+        const auto beam=ibeamsim::ion(measurement.beam.particle);
+        const auto angle=measurement.detector.geometry.scatteringAngle;
+        const QString angleKey=QString::number(angle,'g',15);
+        const auto targets=activeTargets(project_);
+        auto &cross=catalogProject().section({"calculation","cross_section"});
+        const bool includeElastic=cross["include_elastic"].value_or(true);
+        // Evaluations listed by the SigmaCalc 2.0 and IBA-EVAL catalogs.
+        QString elasticCode;
+        QStringList elasticTargets;
+        if (beam.atomicNumber==1 && beam.massNumber==1) {
+            elasticCode="pp0";
+            elasticTargets=QString("4He 10B 12C 13C 14N 16O 19F 20Ne 23Na 24Mg natMg 27Al "
+                                   "28Si natSi 31P 32S 40Ar 39K 40Ca 48Ti natTi 52Cr natCr 56Fe natFe").split(' ');
+        } else if (beam.atomicNumber==1 && beam.massNumber==2) {
+            elasticCode="dd0";
+            elasticTargets={"12C","16O"};
+        } else if (beam.atomicNumber==2 && beam.massNumber==4) {
+            elasticCode="aa0";
+            elasticTargets=QString("12C 14N 16O 19F 20Ne 24Mg natMg 28Si natSi natNi natCu natZn "
+                                   "natGa natGe natAs natSe natBr natRb natSr natY natZr").split(' ');
+        }
+        struct Request {
+            QString target, apiTarget, code;
+        };
+        std::vector<Request> requests;
+        for (const auto &[name,identity]:targets) {
+            const auto target=qtext(name);
+            const auto symbol=qtext(identity.first);
+            const auto isotope=identity.second.massNumber;
+            const auto apiTarget=symbol+"-"+(isotope>0 ? QString::number(isotope) : QString("nat"));
+            if (includeElastic && elasticTargets.contains(target))
+                requests.push_back({target,apiTarget,elasticCode});
+            if (elasticCode=="dd0") {
+                if (target=="12C" || target=="14N")
+                    requests.push_back({target,apiTarget,"dp0"});
+                if (target=="14N")
+                    for (const auto *code:{"da0","da1"})
+                        requests.push_back({target,apiTarget,QString::fromLatin1(code)});
+                if (target=="16O")
+                    for (const auto *code:{"dp1","dp2","da0"})
+                        requests.push_back({target,apiTarget,QString::fromLatin1(code)});
+            }
+        }
+        if (requests.empty())
+            throw std::invalid_argument("No listed SigmaCalc channels match the current beam and sample.");
+        auto folder=qtext(cross["r33_folder"].value_or(std::string{}));
+        if (folder.isEmpty())
+            folder=QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)).filePath("R33");
+        QDir root(folder);
+        if (!root.mkpath("SigmaCalcOnline"))
+            throw std::runtime_error("Cannot create the SigmaCalc folder in the R33 database.");
+
+        QProgressDialog progress("Retrieving SigmaCalc tables from IAEA","Cancel",0,
+                                 static_cast<int>(requests.size()),catalogDialog_);
+        progress.setWindowTitle("Fetch SigmaCalc");
+        progress.setWindowModality(Qt::WindowModal);
+        progress.setMinimumDuration(0);
+        progress.setAutoClose(false);
+        progress.setAutoReset(false);
+        progress.show();
+        QNetworkAccessManager network;
+        QStringList problems;
+        bool browserFallback=false;
+        int available=0, completed=0;
+        for (const auto &query:requests) {
+            if (progress.wasCanceled())
+                break;
+            progress.setValue(completed++);
+            progress.setLabelText(QString("%1 (%2), %3 degrees").arg(query.target,query.code,angleKey));
+            const auto url=sigmaCalcRequest(query.apiTarget,query.code,angle);
+            const auto file=root.filePath("SigmaCalcOnline/SC_"+query.target+"_"+query.code+"_"+angleKey+".r33");
+            const auto validate=[&](const QString &path) {
+                const auto data=ibeamsim::inspect_r33(localPath(path));
+                const auto reaction=qtext(data.reaction);
+                const auto observed=reaction.section('(',1,1).section(')',0,0).remove(',');
+                const auto groundState=query.code.endsWith('0') ? query.code.chopped(1) : query.code;
+                if (reaction.section('(',0,0)!=query.target ||
+                    (observed!=query.code && observed!=groundState) ||
+                    !(data.channel.projectile==beam) || std::abs(data.labAngleDegrees-angle)>.001 ||
+                    data.kind==ibeamsim::R33DataKind::total ||
+                    (data.channel.elastic()!=(query.code==elasticCode)))
+                    throw std::runtime_error("The returned reaction, isotope, or angle does not match the request.");
+            };
+            if (QFileInfo::exists(file)) {
+                try {
+                    validate(file);
+                    ++available;
+                    continue;
+                } catch (const std::exception &) {
+                    // Refresh an invalid or incomplete cache entry from the service.
+                }
+            }
+            QNetworkRequest request(url);
+            request.setRawHeader("User-Agent","Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:91.0) Gecko/20100101 Firefox/91.0");
+            request.setTransferTimeout(15000);
+            auto *reply=network.get(request);
+            QEventLoop wait;
+            connect(reply,&QNetworkReply::finished,&wait,&QEventLoop::quit);
+            connect(&progress,&QProgressDialog::canceled,reply,&QNetworkReply::abort);
+            if (!reply->isFinished())
+                wait.exec();
+            const auto status=reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const auto networkError=reply->error();
+            const auto errorText=reply->errorString();
+            const auto payload=reply->readAll();
+            reply->deleteLater();
+            if (progress.wasCanceled())
+                break;
+            if (status==403 || status==429) {
+                browserFallback=true;
+                problems << QString("IAEA declined the request (HTTP %1). Try again later or download the R33 in a browser and scan it here.").arg(status);
+                break;
+            }
+            try {
+                if (networkError!=QNetworkReply::NoError)
+                    throw std::runtime_error(errorText.toStdString());
+                const auto r33=sigmaCalcR33(payload,url);
+                QTemporaryFile staging(root.filePath("SigmaCalcOnline/validate-XXXXXX.r33"));
+                if (!staging.open() || staging.write(r33)!=r33.size() || !staging.flush())
+                    throw std::runtime_error("Cannot create a temporary R33 file.");
+                staging.close();
+                validate(staging.fileName());
+                QSaveFile output(file);
+                if (!output.open(QIODevice::WriteOnly) || output.write(r33)!=r33.size() || !output.commit())
+                    throw std::runtime_error("Cannot save the validated SigmaCalc file.");
+                ++available;
+            } catch (const std::exception &failure) {
+                problems << QString("%1 (%2): %3").arg(query.target,query.code,QString::fromUtf8(failure.what()));
+            }
+        }
+        progress.hide();
+        if (available>0) {
+            if (catalogDraft_ && !cross.contains("r33_folder") && !catalogBeforeFolderChange_)
+                catalogBeforeFolderChange_.emplace(std::move(catalog_));
+            cross.insert_or_assign("r33_folder",folder.toStdString());
+            folder_->setText(folder);
+            angle_->setValue(angle);
+            scan(false);
+        }
+        if (available>0 || !problems.empty()) {
+            QMessageBox report(available ? QMessageBox::Information : QMessageBox::Warning,"SigmaCalc",
+                available ? QString("%1 SigmaCalc tables are ready in the R33 catalog. Select their ranges and click Save to apply them.").arg(available)
+                          : QString("No SigmaCalc tables were downloaded."),
+                QMessageBox::Ok,catalogDialog_);
+            if (!problems.empty()) {
+                if (available==0)
+                    report.setInformativeText(problems.front());
+                report.setDetailedText(problems.join('\n'));
+            }
+            auto *browser=browserFallback ? report.addButton("Open IBANDL",QMessageBox::ActionRole) : nullptr;
+            report.exec();
+            if (browser && report.clickedButton()==browser)
+                QDesktopServices::openUrl(QUrl("https://www-nds.iaea.org/exfor/ibandl.htm"));
+        }
+    } catch (const std::exception &failure) {
+        error(QString::fromUtf8(failure.what()));
+    }
+}
+
 void Window::autoSelectCrossSections() {
     try {
         if (catalogJob_.isRunning() || catalog_.entries.empty()) {
@@ -2825,6 +3002,27 @@ bool Window::smokeTest() {
     plot_->reset();
     QTemporaryDir directory;
     if (!directory.isValid())
+        return false;
+    const auto source=sigmaCalcRequest("Si-28","pp0",170.2);
+    const auto converted=sigmaCalcR33(R"json({
+        "format":"r33json-0.1",
+        "datasets":[{
+            "Version":"R33","Source":"SigmaCalc 2.0 (2024)","Reaction":"28Si(p,p0)28Si",
+            "Distribution":"Energy","Units":"mb","Theta":170.2,
+            "Zeds":[1,14,1,14],"Qvalue":[0,0,0,0],
+            "Data":[[1000,0,255,0],[1500,0,87,0]]
+        }]
+    })json",source);
+    const auto generated=directory.filePath("SC_Si28_pp0_170.2.r33");
+    {
+        QFile file(generated);
+        if (!file.open(QIODevice::WriteOnly) || file.write(converted)!=converted.size())
+            return false;
+    }
+    const auto generatedInfo=ibeamsim::inspect_r33(localPath(generated));
+    if (generatedInfo.reaction!="28Si(p,p)28Si" || generatedInfo.labAngleDegrees!=170.2 ||
+        generatedInfo.minimumKeV!=1000. || generatedInfo.maximumKeV!=1500. ||
+        generatedInfo.publicationYear!=2024 || !QFile::remove(generated))
         return false;
     auto copy=project_;
     copy.putSpectrum("Simulated",curves_.at("Simulated"));

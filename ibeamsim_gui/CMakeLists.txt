@@ -19,7 +19,7 @@ find_package(Minion 2.0.1 CONFIG REQUIRED
 find_package(Threads REQUIRED)
 include(../native/Module.cmake)
 add_subdirectory(../native/ibeamfit fitting)
-qt_add_executable(ibeamsim_app WIN32 main.cpp project.cpp views.cpp window.cpp fitting.cpp theme.cpp catalog.cpp
+qt_add_executable(ibeamsim_app WIN32 main.cpp project.cpp views.cpp window.cpp fitting.cpp theme.cpp catalog.cpp sigmacalc.cpp
     about.cpp splash.cpp element_picker.cpp uncertainty.cpp uncertainty_report.cpp app.qrc)
 set_target_properties(ibeamsim_app PROPERTIES AUTORCC ON)
 if(WIN32)

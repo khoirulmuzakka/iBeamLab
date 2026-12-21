@@ -86,6 +86,7 @@ private:
     void revealSelectedCrossSection(std::size_t index);
     void updateRange(bool remove);
     void autoSelectCrossSections();
+    void downloadSigmaCalc();
     Project &catalogProject();
     void crossSectionsChanged();
     void editLayer(int mode);
