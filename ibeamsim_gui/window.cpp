@@ -28,6 +28,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenuBar>
+#include <QToolBar>
 #include <QStyle>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -127,6 +128,49 @@ protected:
 private:
     std::vector<std::pair<QAction *,QStyle::StandardPixmap>> icons_;
 };
+
+enum class ToolGlyph { importSpectrum, calculate, fit, uncertainty, sampleView };
+
+QIcon toolIcon(ToolGlyph glyph) {
+    QPixmap pixmap(56,56);
+    pixmap.setDevicePixelRatio(2.);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.scale(1.4,1.4);
+    painter.setPen(QPen(QColor("#5089c2"),1.6,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+    const auto stroke=[&](std::initializer_list<QPointF> points) {
+        painter.drawPolyline(points.begin(),static_cast<int>(points.size()));
+    };
+    switch (glyph) {
+    case ToolGlyph::importSpectrum:
+        stroke({{2.5,12.},{2.5,17.},{17.5,17.},{17.5,12.}});
+        stroke({{10.,3.},{10.,13.}});
+        stroke({{6.,9.},{10.,13.},{14.,9.}});
+        break;
+    case ToolGlyph::calculate:
+        stroke({{3.,3.},{3.,17.},{18.,17.}});
+        stroke({{5.,14.},{8.,13.},{10.,5.},{13.,13.},{17.,11.}});
+        break;
+    case ToolGlyph::fit:
+        stroke({{3.,16.},{7.,12.},{11.,11.},{17.,4.}});
+        painter.drawEllipse(QPointF(5.5,9.),.7,.7);
+        painter.drawEllipse(QPointF(13.5,12.),.7,.7);
+        break;
+    case ToolGlyph::uncertainty:
+        for (const QPointF point : {QPointF(5.,12.),QPointF(10.,7.),QPointF(15.,10.)}) {
+            painter.drawLine(point-QPointF(0.,3.5),point+QPointF(0.,3.5));
+            painter.drawLine(point-QPointF(2.,3.5),point+QPointF(2.,-3.5));
+            painter.drawLine(point+QPointF(-2.,3.5),point+QPointF(2.,3.5));
+        }
+        break;
+    case ToolGlyph::sampleView:
+        stroke({{2.5,3.},{2.5,17.},{17.5,17.}});
+        stroke({{4.5,6.},{8.5,6.},{8.5,10.},{12.5,10.},{12.5,13.},{17.5,13.}});
+        break;
+    }
+    return QIcon(pixmap);
+}
 
 QString r33HeaderTooltip(const QString &path) {
     QFile file(path);
@@ -536,12 +580,12 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
     auto *menus=new MainMenuBar(this);
     setMenuBar(menus);
     auto *file = menus->addIconMenu("&File",QStyle::SP_FileIcon);
-    file->addAction("&Open…",QKeySequence::Open,this,[this]{open();});
+    auto *openAction=file->addAction("&Open…",QKeySequence::Open,this,[this]{open();});
     recentFilesMenu_ = file->addMenu("Open &Recent");
     recentFilesMenu_->setToolTipsVisible(true);
     connect(recentFilesMenu_,&QMenu::aboutToShow,this,[this]{refreshRecentFiles();});
-    file->addAction("Add &experimental spectrum…",this,[this]{readMeasured();});
-    file->addAction("&Save",QKeySequence::Save,this,[this]{save(false);});
+    auto *importAction=file->addAction("Add &experimental spectrum…",this,[this]{readMeasured();});
+    auto *saveAction=file->addAction("&Save",QKeySequence::Save,this,[this]{save(false);});
     file->addAction("Save &As…",QKeySequence::SaveAs,this,[this]{save(true);});
     auto *view = menus->addIconMenu("&View",QStyle::SP_DesktopIcon);
     auto *dark = view->addAction("Dark mode");
@@ -563,11 +607,38 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         });
     }
     auto *calculate = menus->addIconMenu("&Calculate",QStyle::SP_MediaPlay);
-    simulateAction_ = calculate->addAction("&Simulate",QKeySequence(Qt::Key_F6),this,[this]{simulate();});
+    simulateAction_ = calculate->addAction("&Calculate spectrum",QKeySequence(Qt::Key_F6),this,[this]{simulate();});
     startFitAction_=calculate->addAction("Start fit",QKeySequence(Qt::Key_F7),this,[this]{startFit();});
-    stopFitAction_=calculate->addAction("Stop fit",this,[this]{stopFit();});
-    stopFitAction_->setEnabled(false);
     uncertaintyAction_=calculate->addAction("Calculate uncertainty",this,[this]{startUncertainty();});
+    stopCalculationAction_=calculate->addAction("Stop calculation",this,[this]{stopCalculation();});
+    stopCalculationAction_->setEnabled(false);
+    auto *tools=new QToolBar("Project and calculation",this);
+    tools->setObjectName("projectCalculationTools");
+    tools->setAllowedAreas(Qt::LeftToolBarArea);
+    tools->setMovable(false);
+    tools->setFloatable(false);
+    tools->setIconSize(QSize(28,28));
+    tools->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    tools->setStyleSheet("QToolBar#projectCalculationTools { spacing: 9px; padding: 8px 5px; }"
+                         "QToolBar#projectCalculationTools QToolButton { padding: 6px; }");
+    addToolBar(Qt::LeftToolBarArea,tools);
+    const auto addTool=[&](QAction *action,const QIcon &icon,const QString &label) {
+        action->setIcon(icon);
+        action->setToolTip(label);
+        tools->addAction(action);
+    };
+    addTool(openAction,style()->standardIcon(QStyle::SP_DialogOpenButton),"Open");
+    addTool(saveAction,style()->standardIcon(QStyle::SP_DialogSaveButton),"Save");
+    addTool(importAction,toolIcon(ToolGlyph::importSpectrum),"Add experimental spectrum");
+    tools->addSeparator();
+    addTool(simulateAction_,toolIcon(ToolGlyph::calculate),"Calculate spectrum");
+    addTool(startFitAction_,toolIcon(ToolGlyph::fit),"Fit");
+    addTool(uncertaintyAction_,toolIcon(ToolGlyph::uncertainty),"Uncertainty analysis");
+    addTool(stopCalculationAction_,style()->standardIcon(QStyle::SP_MediaStop),"Stop calculation");
+    tools->addSeparator();
+    sampleViewAction_=new QAction("Switch sample view",this);
+    sampleViewAction_->setCheckable(true);
+    addTool(sampleViewAction_,toolIcon(ToolGlyph::sampleView),"Show depth profile");
     connect(&uncertaintyJob_,&QFutureWatcher<void>::finished,this,[this]{finishUncertainty();});
     auto *about = menus->addIconMenu("&About",QStyle::SP_MessageBoxInformation);
     about->addAction("About iBeamSim",this,[this] {
@@ -604,12 +675,33 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         if (scanProgress_)
             scanProgress_->setValue(value);
     });
+    connect(&edgeJob_,&QFutureWatcher<EdgeResult>::finished,this,[this] {
+        edgeInFlight_=false;
+        auto result=edgeJob_.future().takeResult();
+        if (!elementEdges_->isChecked())
+            return;
+        if (result.request!=edgeRequest_) {
+            refreshSurfaceEdges();
+            return;
+        }
+        plot_->setSurfaceEdges(std::move(result.edges));
+        elementEdges_->setToolTip(result.error.isEmpty()
+            ? "Nominal RBS and selected reaction energies for elements placed at the sample surface."
+            : result.error);
+    });
     connect(&simulationJob_,&QFutureWatcher<Simulation>::finished,this,[this] {
         auto output = simulationJob_.future().takeResult();
+        const bool cancelled=simulationStop_->stop_requested();
+        simulationStop_.reset();
+        stopCalculationAction_->setEnabled(false);
         running_ = false;
         simulateAction_->setEnabled(true);
         startFitAction_->setEnabled(true);
         uncertaintyAction_->setEnabled(true);
+        if (cancelled) {
+            plotStatus_->setText("Calculation stopped");
+            return;
+        }
         if (!output.error.isEmpty()) {
             error(output.error);
             plotStatus_->setText("Simulation failed");
@@ -661,7 +753,7 @@ Window::~Window() {
         *stopScan_ = true;
     catalogJob_.waitForFinished();
     simulationJob_.waitForFinished();
-    stopFit();
+    stopCalculation();
     fitJob_.waitForFinished();
     uncertaintyJob_.waitForFinished();
 }
@@ -669,6 +761,9 @@ Window::~Window() {
 void Window::buildUi() {
     auto *main = new GripSplitter(Qt::Horizontal);
     settings_ = new QTabWidget;
+    settings_->setUsesScrollButtons(false);
+    settings_->setElideMode(Qt::ElideRight);
+    settings_->tabBar()->setStyleSheet("QTabBar::tab { padding: 7px 8px; }");
     settings_->addTab(buildSettings(false),"Setup");
     settings_->addTab(buildSettings(true),"Calculation");
     settings_->addTab(buildFitting(),"Fitting");
@@ -786,9 +881,16 @@ QWidget *Window::buildSettings(bool calculation) {
         field(beam,"Energy (keV)",{"setup","beam"},"energy_kev","2000");
         field(beam,"Spread FWHM (keV)",{"setup","beam"},"energy_spread_fwhm_kev","0");
         auto *geometry=group("Geometry","geometry");
-        field(geometry,"Incidence (°)",{"setup","geometry"},"incidence_angle_deg","0");
-        field(geometry,"Exit (°)",{"setup","geometry"},"exit_angle_deg","0");
-        field(geometry,"Scattering (°)",{"setup","geometry"},"scattering_angle_deg","180");
+        field(geometry,QStringLiteral("\u03B1  Incidence (\u00B0)"),{"setup","geometry"},"incidence_angle_deg","0")
+            ->setToolTip("Angle between the incoming beam and the inward sample normal.");
+        field(geometry,QStringLiteral("\u03B2  Exit (\u00B0)"),{"setup","geometry"},"exit_angle_deg","0")
+            ->setToolTip("Angle between the outgoing particle and the outward sample normal.");
+        field(geometry,QStringLiteral("\u03B8  Scattering (\u00B0)"),{"setup","geometry"},"scattering_angle_deg","180")
+            ->setToolTip("Angle between the incoming and outgoing trajectories.");
+        auto *detectorGeometry=new QPushButton(QStringLiteral("Detector Geometry\u2026"));
+        detectorGeometry->setObjectName("detectorGeometry");
+        geometry->addRow(detectorGeometry);
+        connect(detectorGeometry,&QPushButton::clicked,this,[this]{editDetectorGeometry();});
         auto *detector=group("Detector","detector");
         field(detector,"Solid angle (sr)",{"setup","detector"},"solid_angle_sr","");
         field(detector,"Resolution FWHM (keV)",{"setup","detector"},"resolution_fwhm_kev","0");
@@ -904,6 +1006,14 @@ QWidget *Window::buildSettings(bool calculation) {
         updateSrim();
         field(stopping,"Nuclear",{"calculation","stopping"},"nuclear_model","none",{"none","tabulated"});
         auto *spread=group("Straggling","straggling");
+        geometricalStraggling_=new QCheckBox("Geometrical straggling");
+        geometricalStraggling_->setToolTip("Broadening from finite beam and aperture sizes. Set sizes in Detector Geometry.");
+        spread->addRow(geometricalStraggling_);
+        refreshGeometricalStraggling();
+        connect(geometricalStraggling_,&QCheckBox::toggled,this,[this](bool enabled) {
+            project_.section({"calculation","straggling"}).insert_or_assign("geometrical",enabled);
+            changed();
+        });
         auto *electronic=qobject_cast<QComboBox *>(field(spread,"Straggling",{"calculation","straggling"},"model","none",{"none","bohr","chu","chu_yang"}));
         auto *nuclear=qobject_cast<QComboBox *>(field(spread,"Nuclear variance",{"calculation","straggling"},"nuclear_model","none",{"none","bohr"}));
         auto *distribution=field(spread,"Distribution",{"calculation","straggling"},"distribution","gaussian",
@@ -1001,6 +1111,13 @@ QWidget *Window::buildSample() {
         pages->setCurrentIndex(current);
         QSettings("iBeamLab","iBeamSim").setValue("view/depthProfile",current==1);
     };
+    const auto updateSampleViewAction=[this](int current) {
+        sampleViewAction_->setChecked(current==1);
+        sampleViewAction_->setToolTip(current==1 ? "Show schematic" : "Show depth profile");
+    };
+    updateSampleViewAction(index);
+    connect(pages,&QStackedWidget::currentChanged,pages,updateSampleViewAction);
+    connect(sampleViewAction_,&QAction::triggered,pages,[pages,setView]{setView(1-pages->currentIndex());});
     stack_->showDepthProfile=[setView]{setView(1);};
     depthProfile_->showSchematic=[setView]{setView(0);};
     auto *side = new QVBoxLayout;
@@ -1166,6 +1283,88 @@ void Window::editLayer(int mode) {
     changed();
 }
 
+void Window::refreshGeometricalStraggling() {
+    if (!geometricalStraggling_)
+        return;
+    const auto &settings=std::as_const(project_).section({"setup","geometry","acceptance"});
+    const bool finite=settings["aperture_width_mm"].value_or(0.)>0. &&
+        (settings["aperture_shape"].value_or("")!=std::string_view("rectangular") ||
+         settings["aperture_height_mm"].value_or(0.)>0.);
+    const QSignalBlocker block(geometricalStraggling_);
+    geometricalStraggling_->setEnabled(finite);
+    geometricalStraggling_->setChecked(finite &&
+        std::as_const(project_).section({"calculation","straggling"})["geometrical"].value_or(true));
+}
+
+void Window::editDetectorGeometry() {
+    if (running_)
+        return;
+    const auto &settings=std::as_const(project_).section({"setup","geometry","acceptance"});
+    QDialog dialog(this);
+    dialog.setWindowTitle("Detector Geometry");
+    auto *layout=new QVBoxLayout(&dialog);
+    auto *note=new QLabel(QStringLiteral("Set the beam spot and detector aperture dimensions for geometrical straggling. "
+                                        "The exposure uses the solid angle entered in Setup."));
+    note->setWordWrap(true);
+    layout->addWidget(note);
+    const auto group=[&](const QString &title) {
+        auto *box=new QGroupBox(title,&dialog);
+        layout->addWidget(box);
+        return new QFormLayout(box);
+    };
+    const auto dimensions=[&](QFormLayout *form,const char *shapeKey,const char *widthKey,const char *heightKey) {
+        auto *shape=new QComboBox;
+        shape->addItem("Circular",QStringLiteral("circular"));
+        shape->addItem("Rectangular",QStringLiteral("rectangular"));
+        shape->setCurrentIndex(settings[shapeKey].value_or("")==std::string_view("rectangular") ? 1 : 0);
+        auto *width=spin(0.,100000.,settings[widthKey].value_or(0.),4);
+        auto *height=spin(0.,100000.,settings[heightKey].value_or(0.),4);
+        width->setObjectName(QString::fromLatin1(widthKey));
+        form->addRow("Shape",shape);
+        form->addRow("Width (mm)",width);
+        form->addRow("Height (mm)",height);
+        const auto update=[=] {
+            const bool rectangular=shape->currentIndex()==1;
+            height->setEnabled(rectangular);
+            form->labelForField(height)->setEnabled(rectangular);
+            qobject_cast<QLabel *>(form->labelForField(width))->setText(rectangular ? "Width (mm)" : "Diameter (mm)");
+        };
+        connect(shape,&QComboBox::currentIndexChanged,&dialog,update);
+        update();
+        return std::tuple(shape,width,height);
+    };
+    const auto [beamShape,beamWidth,beamHeight]=dimensions(group("Incident beam"),
+        "beam_shape","beam_width_mm","beam_height_mm");
+    auto *positionForm=group("Detector position");
+    auto *position=new QComboBox;
+    position->addItem("IBM (coplanar)",QStringLiteral("ibm"));
+    position->addItem("Cornell",QStringLiteral("cornell"));
+    position->addItem("General",QStringLiteral("general"));
+    position->setCurrentIndex(std::max(0,position->findData(qtext(settings["position"].value_or(std::string("ibm"))))));
+    positionForm->addRow("Geometry",position);
+    const auto [apertureShape,apertureWidth,apertureHeight]=dimensions(group("Detector aperture"),
+        "aperture_shape","aperture_width_mm","aperture_height_mm");
+    auto *distance=spin(.0001,100000.,settings["distance_mm"].value_or(30.),4);
+    group("Distance")->addRow("Sample to aperture (mm)",distance);
+    auto *actions=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    layout->addWidget(actions);
+    connect(actions,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(actions,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if (dialog.exec()!=QDialog::Accepted)
+        return;
+    auto &data=project_.section({"setup","geometry","acceptance"});
+    data.insert_or_assign("beam_shape",beamShape->currentData().toString().toStdString());
+    data.insert_or_assign("aperture_shape",apertureShape->currentData().toString().toStdString());
+    data.insert_or_assign("position",position->currentData().toString().toStdString());
+    data.insert_or_assign("beam_width_mm",beamWidth->value());
+    data.insert_or_assign("beam_height_mm",beamHeight->value());
+    data.insert_or_assign("aperture_width_mm",apertureWidth->value());
+    data.insert_or_assign("aperture_height_mm",apertureHeight->value());
+    data.insert_or_assign("distance_mm",distance->value());
+    refreshGeometricalStraggling();
+    changed();
+}
+
 void Window::editFoil() {
     auto &sample=project_.section({"sample"});
     const auto existing=sample.contains("foil") ? readLayers(project_.section({"sample","foil"}))
@@ -1247,6 +1446,10 @@ QWidget *Window::buildPlot() {
     auto *exportButton = button(options,"Export CSV…");
     elements_ = new QCheckBox("Elemental spectra");
     options->addWidget(elements_);
+    elementEdges_=new QCheckBox("Elemental Edge");
+    elementEdges_->setToolTip("Nominal RBS and selected reaction energies for elements placed at the sample surface.");
+    options->addWidget(elementEdges_);
+    connect(elementEdges_,&QCheckBox::toggled,this,[this]{refreshSurfaceEdges();});
     auto *elementChoices = button(options,"Elements");
     elementMenu_ = new QMenu(elementChoices);
     elementChoices->setMenu(elementMenu_);
@@ -2157,6 +2360,39 @@ void Window::refreshPlot() {
     } catch (const std::exception &) {
         // Keep the last valid calibration while a field is being edited.
     }
+    if (elementEdges_ && elementEdges_->isChecked())
+        refreshSurfaceEdges();
+}
+
+void Window::refreshSurfaceEdges() {
+    const auto request=++edgeRequest_;
+    if (!elementEdges_->isChecked()) {
+        plot_->setSurfaceEdges({});
+        return;
+    }
+    if (edgeInFlight_)
+        return;
+    edgeInFlight_=true;
+    edgeJob_.setFuture(QtConcurrent::run([snapshot=project_,request]() mutable {
+        EdgeResult result{request,{},{}};
+        try {
+            const auto experiment=snapshot.experiment();
+            // The marker has no material path when a detector foil is absent.
+            const bool hasFoil=!experiment.sample.foils.empty();
+            if (!hasFoil)
+                snapshot.section({"calculation","stopping"}).insert_or_assign("electronic_model","none");
+            auto settings=snapshot.calculation(experiment);
+            settings.straggling={};
+            settings.scattering={};
+            if (!hasFoil)
+                settings.stopping.nuclear=ibeamsim::NuclearStoppingModel::none;
+            const ibeamsim::IBeamEngine engine(std::move(settings));
+            result.edges=engine.surface_edges(experiment);
+        } catch (const std::exception &exception) {
+            result.error=QString::fromUtf8(exception.what());
+        }
+        return result;
+    }));
 }
 
 void Window::changed(QString status) {
@@ -2329,16 +2565,21 @@ void Window::simulate() {
     simulateAction_->setEnabled(false);
     startFitAction_->setEnabled(false);
     uncertaintyAction_->setEnabled(false);
+    stopCalculationAction_->setEnabled(true);
+    simulationStop_.emplace();
     simulationWarnings_.clear();
     plotWarnings_->hide();
     plotStatus_->setToolTip({});
     plotStatus_->setText("Calculating…");
-    simulationJob_.setFuture(QtConcurrent::run([snapshot=project_,capture=elements_->isChecked()] {
+    simulationJob_.setFuture(QtConcurrent::run([snapshot=project_,capture=elements_->isChecked(),token=simulationStop_->get_token()] {
         Simulation output;
         try {
+            if (token.stop_requested())
+                return output;
             const auto experiment=snapshot.experiment();
             experiment.validate();
             ibeamsim::IBeamEngine engine(snapshot.calculation(experiment));
+            const std::stop_callback cancel(token,[&engine]{engine.request_stop();});
             auto results=engine.simulate_batch(std::span(&experiment,1),capture);
             output.result=std::move(results.front());
             if (output.result.failure)
@@ -2486,6 +2727,50 @@ void Window::exportCsv() {
 bool Window::smokeTest() {
     if (findChildren<QStatusBar *>().size()!=1 || plotStatus_->parentWidget()!=statusBar())
         return false;
+    auto *geometryButton=findChild<QPushButton *>("detectorGeometry");
+    if (!geometryButton || geometricalStraggling_->isChecked())
+        return false;
+    QTimer::singleShot(0,this,[this] {
+        auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (auto *width=dialog->findChild<QDoubleSpinBox *>("aperture_width_mm")) {
+            width->setValue(2.);
+            dialog->accept();
+        } else {
+            dialog->reject();
+        }
+    });
+    geometryButton->click();
+    if (!geometricalStraggling_->isChecked() ||
+        project_.calculation(project_.experiment()).measurements.front().acceptance.apertureWidthMm!=2.)
+        return false;
+    project_.section({"setup","geometry","acceptance"}).insert_or_assign("aperture_width_mm",0.);
+    refreshGeometricalStraggling();
+    auto *tools=findChild<QToolBar *>("projectCalculationTools");
+    if (!tools || toolBarArea(tools)!=Qt::LeftToolBarArea ||
+        !tools->actions().contains(simulateAction_) ||
+        !tools->actions().contains(stopCalculationAction_) || stopCalculationAction_->isEnabled())
+        return false;
+    const bool depthProfileVisible=sampleViewAction_->isChecked();
+    sampleViewAction_->trigger();
+    if (sampleViewAction_->isChecked()==depthProfileVisible ||
+        depthProfile_->isVisible()==depthProfileVisible)
+        return false;
+    sampleViewAction_->trigger();
+    if (sampleViewAction_->isChecked()!=depthProfileVisible)
+        return false;
+    QEventLoop calculationLoop;
+    connect(&simulationJob_,&QFutureWatcher<Simulation>::finished,&calculationLoop,&QEventLoop::quit);
+    QTimer::singleShot(5000,&calculationLoop,&QEventLoop::quit);
+    simulateAction_->trigger();
+    if (!running_ || !stopCalculationAction_->isEnabled())
+        return false;
+    stopCalculationAction_->trigger();
+    if (running_)
+        calculationLoop.exec();
+    if (running_ || stopCalculationAction_->isEnabled() || plotStatus_->text()!="Calculation stopped")
+        return false;
     // Exercise the same project mapping, engine entry point, and widgets used by F6.
     const auto experiment=project_.experiment();
     experiment.validate();
@@ -2499,6 +2784,21 @@ bool Window::smokeTest() {
     elements_->setChecked(true);
     refreshPlot();
     const auto unzoomed=plot_->grab().toImage();
+    QEventLoop edgeLoop;
+    connect(&edgeJob_,&QFutureWatcher<EdgeResult>::finished,&edgeLoop,&QEventLoop::quit);
+    QTimer::singleShot(5000,&edgeLoop,&QEventLoop::quit);
+    elementEdges_->setChecked(true);
+    if (edgeInFlight_)
+        edgeLoop.exec();
+    if (edgeInFlight_ || plot_->grab().toImage()==unzoomed) {
+        qWarning() << "Elemental edge overlay did not render" << elementEdges_->toolTip();
+        return false;
+    }
+    elementEdges_->setChecked(false);
+    if (plot_->grab().toImage()!=unzoomed) {
+        qWarning() << "Elemental edge overlay did not clear";
+        return false;
+    }
     const QPointF center=plot_->rect().center();
     QWheelEvent scroll(center,plot_->mapToGlobal(center),QPoint(0,48),{},
                        Qt::NoButton,Qt::NoModifier,Qt::ScrollUpdate,false);

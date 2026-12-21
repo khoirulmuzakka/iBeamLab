@@ -47,6 +47,7 @@ struct StragglingSettings {
     NuclearStragglingModel nuclearModel = NuclearStragglingModel::none; ///< Additional elastic nuclear variance.
     StragglingDistribution distribution = StragglingDistribution::gaussian;
     std::shared_ptr<const StragglingCorrections> corrections;
+    std::optional<bool> geometrical; ///< Empty enables the model when a finite aperture is specified.
 };
 
 enum class SmallAngleScatteringModel { none, amsel, szilagyi };
@@ -71,6 +72,22 @@ struct CrossSectionSettings {
     RutherfordScreening rutherfordScreening = RutherfordScreening::none;
     bool includeElastic = true;
     CrossSectionWeighting weighting = CrossSectionWeighting::fast;
+    std::optional<bool> smoothWeighting; ///< Defaults to enabled for Gaussian Lookup.
+    bool cacheWeightedMoments = true; ///< Enables the symmetric moment cache in Gaussian Lookup.
+    bool compileWeightingSchedule = true; ///< Pre-resolve tabulated weighting segments.
+    bool interpolateSmoothOutgoing = true; ///< Reuse face transport for smooth weighted intervals.
+};
+
+enum class ApertureShape { circular, rectangular };
+enum class DetectorPosition { ibm, cornell, general };
+
+struct DetectorAcceptance {
+    ApertureShape beamShape = ApertureShape::circular;
+    ApertureShape apertureShape = ApertureShape::circular;
+    DetectorPosition position = DetectorPosition::ibm;
+    double beamWidthMm = 0., beamHeightMm = 0.;
+    double apertureWidthMm = 0., apertureHeightMm = 0.;
+    double distanceMm = 30.;
 };
 
 /** @brief Physics and detector-response overrides for one measurement. */
@@ -80,6 +97,7 @@ struct MeasurementCalculation {
     std::shared_ptr<const DifferentialCrossSection> crossSection; ///< Empty uses the calculation-wide provider.
     std::optional<double> pileupResolvingTime; ///< Pair-sum resolving time in seconds. Empty disables pileup.
     CalibrationConvention calibration = CalibrationConvention::channel_centers;
+    DetectorAcceptance acceptance;
 };
 
 /** @brief Models and numerical controls shared by the simulator's measurements. */
@@ -111,6 +129,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+struct SurfaceEdge {
+    std::string label;
+    double energyKeV;
+};
+
 /** @brief Predict RBS, ERDA, and tabulated two-body reaction spectra for planar samples.
  *
  * Uses nonrelativistic two-body kinematics and single collisions at the
@@ -134,6 +157,8 @@ public:
      */
     explicit IBeamEngine(CalculationSettings, std::size_t batchWorkers = 1,
                             std::shared_ptr<BatchExecutor> executor = {});
+    /// Nominal detector energies for the sample elements placed at the entrance surface.
+    std::vector<SurfaceEdge> surface_edges(const ibeamcore::Experiment &) const;
     /// Validate cross-section coverage and report assumptions for the current sample and setup.
     std::vector<CrossSectionDiagnostic> preflight(const ibeamcore::Experiment &) const;
     /** @brief Simulate one experiment, reusing the supplied result storage. */

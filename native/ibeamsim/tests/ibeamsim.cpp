@@ -70,6 +70,23 @@ void test_gaussian_reaction() {
     require(std::abs(weightedRatio.crossSection - ratioReference) < ratioReference * 1e-8,
             "Gaussian weighting integrates the physical Rutherford ratio and preserves uncovered probability");
 
+    for (const auto *provider : {static_cast<const sim::LabCrossSectionTable *>(table.get()), &ratio}) {
+        std::vector<double> points;
+        provider->append_weighting_knots(reaction, query.detected, cosine, points);
+        const auto schedule = sim::reaction_moments::compile_schedule(*provider, query, 0, points);
+        for (const double upper : {1742., 3000.}) {
+            const auto reference = sim::reaction_moments::integrate_asymmetric(
+                *provider, query, 0, sigma * sigma, -2000., 10., upper, points);
+            const auto compiled = sim::reaction_moments::integrate_asymmetric(
+                *provider, query, 0, sigma * sigma, -2000., 10., upper, points, schedule);
+            require(std::abs(compiled.crossSection - reference.crossSection) < 1e-10 * reference.crossSection &&
+                    std::abs(compiled.energy - reference.energy) < 1e-9 &&
+                    std::abs(compiled.variance - reference.variance) < 1e-8 &&
+                    std::abs(compiled.third - reference.third) < 1e-6,
+                    "compiled differential and ratio schedules preserve the clipped asymmetric moments");
+        }
+    }
+
     auto experiment = copper();
     experiment.sample.layers[0].species[0].isotopes = {{63, 1.}};
     auto &measurement = experiment.setup.measurements[0];
@@ -223,6 +240,10 @@ void test_asymmetric_straggling() {
     settings.straggling.model = sim::StragglingModel::bohr;
     settings.stopping.electronic = std::make_shared<sim::ElementalStoppingPower>(
         std::vector<sim::ElementStoppingTable>{{p, "Cu", {{0., {.1, 0.}}, {4000., {.1, 0.}}}}}, "flat stopping");
+    const auto surface = Simulator(settings).surface_edges(experiment);
+    require(surface.size() == 1 && surface.front().label == "Cu-RBS" &&
+            std::abs(surface.front().energyKeV - mean) < 1e-8,
+            "surface edge uses the selected isotope, geometry and detector foil stopping");
     ibeamcore::simulation::Result gaussian, asymmetric;
     Simulator(settings).simulate(experiment, gaussian);
     settings.straggling.distribution = sim::StragglingDistribution::asymmetric_gaussian;
@@ -241,6 +262,44 @@ void test_asymmetric_straggling() {
             std::abs(centroid(skewedCounts, measurement.detector) - mean) < .02 &&
             std::abs(third(symmetricCounts)) < .01 && third(skewedCounts) < -10.,
             "asymmetric foil transport conserves yield and mean and generates the low-energy tail");
+}
+
+void test_geometrical_straggling() {
+    auto experiment = copper(.001);
+    auto &measurement = experiment.setup.measurements.front();
+    measurement.detector.geometry = {0., 30., 150.};
+    measurement.detector.calibrationLinear = .25;
+    measurement.detector.resolution = 2.;
+    experiment.sample.layers.front().species.front().isotopes = {{63, 1.}};
+    sim::CalculationSettings settings;
+    auto &configuration = settings.measurements.emplace_back();
+    configuration.measurement = measurement.label;
+    configuration.acceptance.apertureWidthMm = 3.;
+    configuration.acceptance.distanceMm = 30.;
+
+    ibeamcore::simulation::Result enabled, disabled, zero;
+    Simulator(settings).simulate(experiment, enabled);
+    settings.straggling.geometrical = false;
+    Simulator(settings).simulate(experiment, disabled);
+    settings.straggling.geometrical.reset();
+    settings.measurements.front().acceptance.apertureWidthMm = 0.;
+    Simulator(settings).simulate(experiment, zero);
+    require(!enabled.failure && !disabled.failure && !zero.failure,
+            "finite and zero detector acceptance simulate successfully");
+    const auto &a = enabled.spectra.front().counts;
+    const auto &b = disabled.spectra.front().counts;
+    const auto variance = [&](const auto &counts) {
+        const double mean = centroid(counts, measurement.detector);
+        double value = 0.;
+        for (std::size_t channel = 0; channel < counts.size(); ++channel) {
+            const double offset = .25 * channel - mean;
+            value += counts[channel] * offset * offset;
+        }
+        return value / total(counts);
+    };
+    require(b == zero.spectra.front().counts && variance(a) > variance(b) + 1. &&
+            std::abs(total(a) / total(b) - 1.) < 1e-6,
+            "finite acceptance broadens the edge at fixed yield and defaults off for a zero aperture");
 }
 
 class ConstantTransportFixture final : public sim::StoppingPowerProvider {
@@ -319,6 +378,7 @@ void test_material_transport() {
 
 void tests() {
     test_asymmetric_straggling();
+    test_geometrical_straggling();
     test_gaussian_reaction();
     test_gaussian_lookup_reuse();
     {

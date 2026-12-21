@@ -35,6 +35,15 @@ enum class R33DataKind { differential, natural_elastic, total };
  */
 class IBEAMLAB_API R33CrossSection final : public DifferentialCrossSection {
 public:
+    struct WeightingRegion {
+        const LabCrossSectionTable *table = nullptr;
+        bool natural = false;
+        bool rutherford = false;
+        double naturalRutherfordAtOne = 0.;
+    };
+
+    /** @brief Resolve the active table or fallback inside a weighting interval. */
+    WeightingRegion weighting_region(const CrossSectionQuery &) const;
     explicit R33CrossSection(const std::vector<std::filesystem::path> &files);
     explicit R33CrossSection(const std::vector<R33Selection> &selections);
     double mb_per_sr(const CrossSectionQuery &) const override;

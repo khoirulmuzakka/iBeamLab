@@ -275,18 +275,17 @@ struct SegmentPowers {
 template <bool scatter = false>
 double range_transport(const TransportTable &table, double cutoff, double energy, double distance,
                        double *variance, SegmentPowers *powers = nullptr, double *third = nullptr) {
-    const bool needPowers = scatter && powers && table.hasVariance;
+    const bool needPowers = powers && (!scatter || table.hasVariance);
     const bool withThird = third && table.hasVariance;
     const auto arrival = range_arrival(table, cutoff, energy, distance,
-                                       variance != nullptr || needPowers || withThird, withThird && !table.thirdIntegral.empty());
+                                       variance != nullptr || withThird, withThird && !table.thirdIntegral.empty(), needPowers);
     if (withThird && arrival.energy > cutoff)
         *third = cube(arrival.finalPower) * (*third / cube(arrival.initialPower) - arrival.addedThird);
     if (variance && arrival.energy > cutoff)
         *variance = arrival.finalPower * arrival.finalPower *
                     (*variance / (arrival.initialPower * arrival.initialPower) + arrival.addedVariance);
-    if constexpr (scatter)
-        if (needPowers && arrival.energy > cutoff)
-            *powers = {arrival.initialPower, arrival.finalPower, true};
+    if (needPowers && arrival.energy > cutoff)
+        *powers = {arrival.initialPower, arrival.finalPower, true};
     return arrival.energy;
 }
 

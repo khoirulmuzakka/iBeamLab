@@ -64,18 +64,26 @@ inline double integral_difference(std::span<const double> values, RangePoint hig
 }
 
 inline RangeArrival range_arrival(const TransportTable &table, double cutoff, double energy, double distance,
-                                  bool withVariance, bool withThird = false) {
+                                  bool withVariance, bool withThird = false, bool withPowers = false) {
     const auto initial = range_point(table, cutoff, energy);
     const double remaining = interpolate(table.ranges, initial) - distance;
     if (remaining <= 0)
         return {cutoff};
     const auto final = inverse_range(table, remaining, initial.index);
     RangeArrival result{range_energy(table, cutoff, final)};
-    if (withVariance) {
-        result.initialPower = interpolate(table.stoppingPowers, initial);
-        result.finalPower = interpolate(table.stoppingPowers, final);
-        result.addedVariance = std::max(0., integral_difference(table.varianceIntegral, initial, final));
+    if (withVariance || withPowers) {
+        const auto power = [&](RangePoint point) {
+            if (!table.stoppingPowers.empty())
+                return interpolate(table.stoppingPowers, point);
+            // The piecewise-linear range map has dE/dR equal to its inverse slope.
+            const auto index = std::min(point.index, table.ranges.size() - 2);
+            return table.spacing / (table.ranges[index + 1] - table.ranges[index]);
+        };
+        result.initialPower = power(initial);
+        result.finalPower = power(final);
     }
+    if (withVariance)
+        result.addedVariance = std::max(0., integral_difference(table.varianceIntegral, initial, final));
     if (withThird)
         result.addedThird = integral_difference(table.thirdIntegral, initial, final);
     return result;

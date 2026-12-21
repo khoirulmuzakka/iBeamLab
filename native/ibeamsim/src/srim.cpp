@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <locale>
@@ -108,14 +109,28 @@ void execute_module(const fs::path &workspace) {
                                  "SRIM stopping module failed (exit code " + std::to_string(code) + ")");
 }
 
+class IncompleteTable : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+bool stopping_units(std::string line) {
+    std::erase_if(line, [](unsigned char ch) { return std::isspace(ch) || ch == '^'; });
+    std::transform(line.begin(), line.end(), line.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return (line.find("ev/(1e15atoms/cm2)") != std::string::npos ||
+            line.find("ev/(1015atoms/cm2)") != std::string::npos ||
+            line.find("ev/1e15atoms/cm2") != std::string::npos) &&
+           line.find("kev/") == std::string::npos && line.find("mev/") == std::string::npos;
+}
+
 std::vector<StoppingPoint> generate(const fs::path &scratch, Ion moving, const std::string &symbol,
-                                    Element target, double lower, double upper) {
+                                    Element target, double lower, double upper, int intervals = 900) {
     fs::remove(scratch / outputName);
     {
         std::ofstream input(scratch / "SR.IN", std::ios::binary);
         input.imbue(std::locale::classic());
         input << std::setprecision(14)
-              << "Stopping/Range Input Data\r\n---Output File Name\r\n\"" << outputName
+              << "---Stopping/Range Input Data (Number-format: Period = Decimal Point)\r\n---Output File Name\r\n\"" << outputName
               << "\"\r\n---Ion(Z), Ion Mass(u)\r\n" << moving.atomicNumber << ' ' << moving.massU
               << "\r\n---Target Data: (Solid=0,Gas=1), Density(g/cm3), Compound Corr.\r\n0 "
               << target.density << " 1\r\n---Number of Target Elements\r\n1\r\n"
@@ -123,7 +138,6 @@ std::vector<StoppingPoint> generate(const fs::path &scratch, Ion moving, const s
               << target.atomicNumber << " \"" << symbol << "\" 1 " << target.mass
               << "\r\n---Output Stopping Units (1-8)\r\n7\r\n---Ion Energy : E-Min(keV), E-Max(keV)\r\n0 0\r\n";
         // SR Module accepts up to 1000 explicit energies in keV.
-        constexpr int intervals = 900;
         for (int i = 0; i <= intervals; ++i)
             input << std::exp(std::lerp(std::log(lower), std::log(upper), double(i) / intervals)) << "\r\n";
         input << "0\r\n";
@@ -135,14 +149,30 @@ std::vector<StoppingPoint> generate(const fs::path &scratch, Ion moving, const s
 
     std::vector<StoppingPoint> points;
     std::ifstream output(scratch / outputName);
+    if (!output)
+        throw IncompleteTable("SRIM Module completed without creating stopping.txt");
     bool expectedUnits = false;
     for (std::string line; std::getline(output, line);) {
-        if (line.find("eV/(1E15 atoms/cm2)") != std::string::npos)
-            expectedUnits = true;
+        expectedUnits |= stopping_units(line);
+        std::replace(line.begin(), line.end(), ',', '.');
         std::istringstream row(line);
         row.imbue(std::locale::classic());
         StoppingPoint point{};
-        if (row >> point.energyKeV >> point.power.electronic >> point.power.nuclear) {
+        if (!(row >> point.energyKeV))
+            continue;
+        row >> std::ws;
+        if (std::isalpha(static_cast<unsigned char>(row.peek()))) {
+            std::string unit;
+            row >> unit;
+            if (unit == "eV") point.energyKeV *= .001;
+            else if (unit == "MeV") point.energyKeV *= 1000.;
+            else if (unit != "keV") continue;
+        }
+        if (row >> point.power.electronic >> point.power.nuclear) {
+            if (!(point.power.electronic >= 0. && point.power.nuclear >= 0.) ||
+                !std::isfinite(point.energyKeV) || !std::isfinite(point.power.electronic) ||
+                !std::isfinite(point.power.nuclear))
+                continue;
             point.power.electronic *= .001;
             point.power.nuclear *= .001;
             if (points.empty() || point.energyKeV > points.back().energyKeV)
@@ -150,9 +180,41 @@ std::vector<StoppingPoint> generate(const fs::path &scratch, Ion moving, const s
         }
     }
     if (!expectedUnits || points.size() < 2 || points.front().energyKeV > lower * 1.01 ||
-        points.back().energyKeV < upper * .999)
-        throw std::runtime_error("SRIM did not return a complete stopping table");
+        points.back().energyKeV < upper * .999) {
+        std::ostringstream message;
+        message.imbue(std::locale::classic());
+        message << "SRIM returned " << points.size() << " stopping rows";
+        if (!points.empty())
+            message << " spanning " << points.front().energyKeV << " to " << points.back().energyKeV << " keV";
+        message << " for the requested " << lower << " to " << upper << " keV range";
+        if (!expectedUnits)
+            message << " (expected eV per 10^15 atoms/cm^2)";
+        throw IncompleteTable(message.str());
+    }
     return points;
+}
+
+std::vector<StoppingPoint> generate_with_retry(const fs::path &scratch, Ion moving, const std::string &symbol,
+                                                Element target, double lower, double upper, double retryLower) {
+    try {
+        return generate(scratch, moving, symbol, target, lower, upper);
+    } catch (const IncompleteTable &) {
+        // Retry with shorter explicit-energy lists and avoid querying
+        // below the range required for transport.
+        std::vector<StoppingPoint> combined;
+        double a = retryLower;
+        constexpr int chunks = 6;
+        for (int i = 1; i <= chunks; ++i) {
+            const double b = i == chunks ? upper :
+                std::exp(std::lerp(std::log(retryLower), std::log(upper), double(i) / chunks));
+            auto part = generate(scratch, moving, symbol, target, a, b, 150);
+            for (const auto &point : part)
+                if (combined.empty() || point.energyKeV > combined.back().energyKeV)
+                    combined.push_back(point);
+            a = b;
+        }
+        return combined;
+    }
 }
 
 struct TableKey {
@@ -254,13 +316,14 @@ std::shared_ptr<const StoppingPowerProvider> srim_stopping_power(
             const auto target = elements.find(symbol);
             if (target == elements.end())
                 throw std::invalid_argument("SRIM does not provide elemental data for " + symbol);
-            const TableKey key{root, identity.first, identity.second, symbol, lower, upper};
+            const double retryLower = std::max(lower, std::min(1., .9 * cutoff));
+            const TableKey key{root, identity.first, identity.second, symbol, retryLower, upper};
             auto found = cache.find(key);
             if (found == cache.end()) {
                 try {
                     if (!scratch)
                         scratch.emplace(module);
-                    auto points = generate(scratch->path, moving, symbol, target->second, lower, upper);
+                    auto points = generate_with_retry(scratch->path, moving, symbol, target->second, lower, upper, retryLower);
                     if (cache.size() >= 512)
                         cache.erase(cache.begin());
                     found = cache.emplace(key, std::move(points)).first;

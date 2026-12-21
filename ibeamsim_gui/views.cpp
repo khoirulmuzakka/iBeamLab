@@ -193,6 +193,12 @@ void SpectrumView::setElementVisible(const std::string &name, bool visible) {
     update();
 }
 
+void SpectrumView::setSurfaceEdges(std::vector<ibeamsim::SurfaceEdge> edges) {
+    std::sort(edges.begin(),edges.end(),[](const auto &a,const auto &b) { return a.energyKeV<b.energyKeV; });
+    surfaceEdges_=std::move(edges);
+    update();
+}
+
 void SpectrumView::paintEvent(QPaintEvent *) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -366,6 +372,59 @@ void SpectrumView::paintEvent(QPaintEvent *) {
     painter.drawText(QRectF(-plot.height()/2,-11,plot.height(),18), Qt::AlignCenter,
                      profile_ ? "Atomic fraction" : "Counts per channel");
     painter.restore();
+
+    if (!profile_ && !surfaceEdges_.empty()) {
+        painter.save();
+        painter.setClipRect(plot);
+        const double quadratic=detector_.calibrationQuadratic;
+        const double offset=detector_.calibrationOffset +
+            (lowerEdges_ ? .5*(detector_.calibrationLinear+quadratic) : 0.);
+        const double slope=detector_.calibrationLinear+(lowerEdges_ ? quadratic : 0.);
+        const auto color=palette().text().color();
+        QColor lineColor=color;
+        lineColor.setAlpha(145);
+        std::array<double,4> rowEnd;
+        rowEnd.fill(plot.left());
+        for (const auto &marker:surfaceEdges_) {
+            double coordinate=marker.energyKeV;
+            if (!energy_) {
+                const double change=marker.energyKeV-offset;
+                const double discriminant=slope*slope+4.*quadratic*change;
+                if (discriminant<0.)
+                    continue;
+                const double denominator=slope+std::sqrt(discriminant);
+                if (!(denominator>0.))
+                    continue;
+                coordinate=2.*change/denominator;
+            }
+            if (logX_) {
+                if (coordinate<=0.)
+                    continue;
+                coordinate=std::log10(std::max(coordinate,minimumX));
+            }
+            if (coordinate<xmin || coordinate>xmax)
+                continue;
+            const double px=plot.left()+(coordinate-xmin)/(xmax-xmin)*plot.width();
+            painter.setPen(QPen(lineColor,1.,Qt::DashLine));
+            painter.drawLine(QPointF(px,plot.top()),QPointF(px,plot.bottom()));
+            const auto label=QString::fromStdString(marker.label);
+            const double width=painter.fontMetrics().horizontalAdvance(label)+6.;
+            if (width>=plot.width())
+                continue;
+            const double left=std::clamp(px+3.,plot.left(),plot.right()-width);
+            for (std::size_t row=0; row<rowEnd.size(); ++row) {
+                if (left<rowEnd[row])
+                    continue;
+                const QRectF box(left,plot.top()+3.+row*rowHeight,width,rowHeight);
+                painter.fillRect(box,palette().base());
+                painter.setPen(color);
+                painter.drawText(box,Qt::AlignCenter,label);
+                rowEnd[row]=box.right()+3.;
+                break;
+            }
+        }
+        painter.restore();
+    }
 
     if (!length) {
         painter.drawText(plot,Qt::AlignCenter,

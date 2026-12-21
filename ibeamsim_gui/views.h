@@ -40,6 +40,7 @@ public:
     void reset();
     void setEnergyAxis(bool energy);
     void setSmoothing(int radius);
+    void setSurfaceEdges(std::vector<ibeamsim::SurfaceEdge>);
     void setElements(bool visible);
     void setElementVisible(const std::string &, bool visible);
     std::function<void()> showSchematic;
@@ -55,6 +56,7 @@ protected:
 private:
     const Curves *curves_ = nullptr;
     Curves profileCurves_;
+    std::vector<ibeamsim::SurfaceEdge> surfaceEdges_;
     std::vector<double> profileDepths_;
     std::vector<LayerIntervals> profileIntervals_;
     std::set<std::string> hiddenElements_;

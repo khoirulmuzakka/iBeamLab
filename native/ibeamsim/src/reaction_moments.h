@@ -53,11 +53,81 @@ inline void append_kinematic_thresholds(const ReactionChannel &channel, Detected
     append(b * total * channel.qKeV, b * (total - m) - a * m);
 }
 
+enum class SegmentRule { generic, zero, affine, rutherford_ratio, rutherford, lab_table };
+
+struct ReactionSegment {
+    double lower, upper, valueAtLower, slope;
+    SegmentRule rule;
+    const LabCrossSectionTable *table = nullptr;
+};
+
+inline std::vector<ReactionSegment> compile_schedule(const DifferentialCrossSection &provider,
+                                                     CrossSectionQuery query, unsigned branch,
+                                                     std::span<const double> knots) {
+    const auto *direct = dynamic_cast<const LabCrossSectionTable *>(&provider);
+    const auto *r33 = dynamic_cast<const R33CrossSection *>(&provider);
+    if (!direct && !r33)
+        return {};
+    std::vector<ReactionSegment> schedule;
+    schedule.reserve(knots.size() + 1);
+    const auto append = [&](double lower, double upper) {
+        if (!(upper > lower))
+            return;
+        ReactionSegment segment{lower, upper, 0., 0., SegmentRule::generic};
+        query.energyKeV = std::isfinite(upper) ? std::midpoint(lower, upper) : lower + 1.;
+        const auto solutions = two_body(query.channel, query.detected, query.energyKeV, query.labCosine);
+        query.branchCount = solutions.size;
+        if (branch >= solutions.size || (direct && !direct->covers(query))) {
+            segment.rule = SegmentRule::zero;
+        } else {
+            query.solution = solutions.values[branch];
+            const auto region = r33 ? r33->weighting_region(query) : R33CrossSection::WeightingRegion{};
+            const auto *table = region.natural ? region.table : provider.linear_ordinate_table(query);
+            if (table && std::isfinite(upper)) {
+                if (table->units() == CrossSectionUnits::mb_per_sr)
+                    segment.rule = SegmentRule::affine;
+                else if (table->units() == CrossSectionUnits::rutherford_ratio && query.channel.elastic())
+                    segment.rule = SegmentRule::rutherford_ratio;
+                if (segment.rule != SegmentRule::generic) {
+                    double factor = 1.;
+                    if (region.natural && segment.rule == SegmentRule::affine) {
+                        auto unit = query;
+                        unit.energyKeV = 1.;
+                        unit.screening = RutherfordScreening::none;
+                        unit.solution.energyKeV /= query.energyKeV;
+                        factor = RutherfordCrossSection{}.mb_per_sr(unit) / region.naturalRutherfordAtOne;
+                    }
+                    segment.valueAtLower = factor * table->tabulated_value(lower);
+                    segment.slope = (factor * table->tabulated_value(upper) - segment.valueAtLower) / (upper - lower);
+                }
+            } else if (r33 && region.rutherford) {
+                segment.rule = SegmentRule::rutherford;
+            } else if (r33 && !region.table) {
+                segment.rule = SegmentRule::zero;
+            } else if (region.table && !region.natural) {
+                segment.rule = SegmentRule::lab_table;
+                segment.table = region.table;
+            }
+        }
+        schedule.push_back(segment);
+    };
+    double lower = 0.;
+    for (double upper : knots) {
+        if (upper <= lower || !std::isfinite(upper))
+            continue;
+        append(lower, upper);
+        lower = upper;
+    }
+    append(lower, std::numeric_limits<double>::infinity());
+    return schedule;
+}
+
 // The support describes the incident beam, independently of table coverage.
 // The returned moments describe ions that react on the selected branch.
 inline WeightedReaction integrate(const DifferentialCrossSection &provider, CrossSectionQuery query,
                                   unsigned branch, double variance, double lower, double upper,
-                                  std::span<const double> knots, bool carryThird = false) {
+                                  std::span<const double> knots, bool carryThird = false,
+                                  std::span<const ReactionSegment> schedule = {}) {
     const double mean = query.energyKeV;
     const double sigma = std::sqrt(variance);
     const auto *directTable = dynamic_cast<const LabCrossSectionTable *>(&provider);
@@ -140,21 +210,43 @@ inline WeightedReaction integrate(const DifferentialCrossSection &provider, Cros
                 carryThird ? variance * sigma * (w3 / w0 - 3. * center * w2 / w0 + 2. * center * center * center) : 0.};
     }
     double rutherfordAtOne = 0.;
-    const auto integrateSegment = [&](double a, double b) {
+    struct GaussianEndpoint {
+        double z, pdf, tail;
+    };
+    const auto endpoint = [](double z) {
+        return GaussianEndpoint{z, density(z), .5 * std::erfc(std::abs(z) / std::numbers::sqrt2)};
+    };
+    GaussianEndpoint previous{std::numeric_limits<double>::quiet_NaN(), 0., 0.};
+    const auto integrateSegment = [&](double a, double b, const ReactionSegment *compiled = nullptr) {
         const double l = (a - mean) / sigma, u = (b - mean) / sigma;
-        const auto middle = at(std::midpoint(a, b));
-        // Kinematic transitions are included in the knot list, so branch
-        // existence is constant inside this open interval.
-        if (middle.branchCount <= branch || (directTable && !directTable->covers(middle)))
+        auto rule = compiled ? compiled->rule : SegmentRule::generic;
+        if (rule == SegmentRule::zero)
             return;
-        const auto *table = provider.linear_ordinate_table(middle);
-        if (table && elastic && table->units() == CrossSectionUnits::rutherford_ratio) {
+        const LabCrossSectionTable *table = nullptr;
+        if (rule == SegmentRule::generic) {
+            const auto middle = at(std::midpoint(a, b));
+            if (middle.branchCount <= branch || (directTable && !directTable->covers(middle)))
+                return;
+            table = provider.linear_ordinate_table(middle);
+            if (table && table->units() == CrossSectionUnits::mb_per_sr)
+                rule = SegmentRule::affine;
+            else if (table && elastic && table->units() == CrossSectionUnits::rutherford_ratio)
+                rule = SegmentRule::rutherford_ratio;
+            else if (scheduled && !elastic && value(middle) == 0.)
+                return;
+        }
+        const auto ordinate = [&](double energy) {
+            if (table)
+                return table->tabulated_value(energy);
+            return std::fma(compiled->slope, energy - compiled->lower, compiled->valueAtLower);
+        };
+        if (rule == SegmentRule::rutherford_ratio) {
             if (rutherfordAtOne == 0.) {
                 auto normalization = at(1.);
                 normalization.screening = RutherfordScreening::none;
                 rutherfordAtOne = RutherfordCrossSection{}.mb_per_sr(normalization);
             }
-            const double ratioLow = table->tabulated_value(a), ratioHigh = table->tabulated_value(b);
+            const double ratioLow = ordinate(a), ratioHigh = ordinate(b);
             const auto node = [&](double z, double scale) {
                 const double energy = std::clamp(std::fma(sigma, z, mean), a, b);
                 const double ratio = std::lerp(ratioLow, ratioHigh, (energy - a) / (b - a));
@@ -176,11 +268,16 @@ inline WeightedReaction integrate(const DifferentialCrossSection &provider, Cros
             }
             return;
         }
-        if (table && table->units() == CrossSectionUnits::mb_per_sr) {
-            const double xsLow = table->tabulated_value(a), xsHigh = table->tabulated_value(b);
+        if (rule == SegmentRule::affine) {
+            const double xsLow = ordinate(a), xsHigh = ordinate(b);
             if (u - l >= .05) {
-                const double left = density(l), right = density(u);
-                const double m0 = probability(l, u), m1 = left - right;
+                const auto aPoint = l == previous.z ? previous : endpoint(l);
+                const auto bPoint = endpoint(u);
+                previous = bPoint;
+                const double left = aPoint.pdf, right = bPoint.pdf;
+                const double m0 = l >= 0. ? aPoint.tail - bPoint.tail :
+                                  u <= 0. ? bPoint.tail - aPoint.tail : probability(l, u);
+                const double m1 = left - right;
                 const double m2 = m0 + l * left - u * right;
                 const double m3 = (l * l + 2.) * left - (u * u + 2.) * right;
                 const double slope = (xsHigh - xsLow) / (u - l);
@@ -203,13 +300,19 @@ inline WeightedReaction integrate(const DifferentialCrossSection &provider, Cros
             }
             return;
         }
-        if (scheduled && !elastic && value(middle) == 0.)
-            return;
         // Nonlinear physical cross sections, such as a Rutherford ratio,
         // use quadrature on bounded panels inside each scheduled interval.
         const auto node = [&](double z, double scale) {
             const double energy = std::clamp(std::fma(sigma, z, mean), a, b);
-            accumulate(z, scale * density(z) * value(at(energy)));
+            const auto point = at(energy);
+            double xs;
+            if (rule == SegmentRule::rutherford)
+                xs = RutherfordCrossSection{}.weighting_value(point);
+            else if (rule == SegmentRule::lab_table)
+                xs = compiled->table->weighting_value(point);
+            else
+                xs = value(point);
+            accumulate(z, scale * density(z) * xs);
         };
         if (u - l <= .05) {
             const double center = std::midpoint(l, u), half = (u - l) / 2.;
@@ -227,12 +330,19 @@ inline WeightedReaction integrate(const DifferentialCrossSection &provider, Cros
             }
         }
     };
-    double a = low;
-    for (auto k = firstKnot; k != knots.end() && *k < high; ++k) {
-        integrateSegment(a, *k);
-        a = *k;
+    if (!schedule.empty()) {
+        auto segment = std::lower_bound(schedule.begin(), schedule.end(), low,
+            [](const ReactionSegment &item, double energy) { return item.upper <= energy; });
+        for (; segment != schedule.end() && segment->lower < high; ++segment)
+            integrateSegment(std::max(low, segment->lower), std::min(high, segment->upper), &*segment);
+    } else {
+        double a = low;
+        for (auto k = firstKnot; k != knots.end() && *k < high; ++k) {
+            integrateSegment(a, *k);
+            a = *k;
+        }
+        integrateSegment(a, high);
     }
-    integrateSegment(a, high);
     if (!(w0 > 0.))
         return {0., mean, 0.};
     const double z = w1 / w0;
@@ -366,11 +476,12 @@ inline WeightedReaction combine_asymmetric(double mean, double variance, double 
 
 inline WeightedReaction integrate_asymmetric(const DifferentialCrossSection &provider, CrossSectionQuery query,
                                              unsigned branch, double variance, double third,
-                                             double lower, double upper, std::span<const double> knots) {
+                                             double lower, double upper, std::span<const double> knots,
+                                             std::span<const ReactionSegment> schedule = {}) {
     return combine_asymmetric(query.energyKeV, variance, third, lower, upper,
         [&](double mode, double v, double low, double high, int) {
             query.energyKeV = mode;
-            return integrate(provider, query, branch, v, low, high, knots, true);
+            return integrate(provider, query, branch, v, low, high, knots, true, schedule);
         });
 }
 

@@ -14,6 +14,17 @@ incidence_angle_deg = 0.0
 exit_angle_deg = 15.0
 scattering_angle_deg = 165.0
 
+[setup.geometry.acceptance]
+# Width is the diameter for circular shapes. Height applies to rectangles.
+position = "ibm" # ibm, cornell, or general
+beam_shape = "circular"
+beam_width_mm = 0.0
+beam_height_mm = 0.0
+aperture_shape = "circular"
+aperture_width_mm = 0.0
+aperture_height_mm = 0.0
+distance_mm = 30.0
+
 [setup.detector]
 solid_angle_sr = 0.002
 resolution_fwhm_kev = 15.0
@@ -98,6 +109,7 @@ adaptive_max_energy_loss_kev = 32.0
 fixed_energy_loss_kev = 2.0
 
 [calculation.straggling]
+# geometrical = false  # Omit to enable automatically for a finite aperture.
 # Use "bohr", "chu", or "chu_yang" with a stopping provider.
 # Chu and Chu-Yang correction tables are supplied by the library.
 model = "none"

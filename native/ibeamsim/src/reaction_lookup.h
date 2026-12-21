@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 
 namespace ibeamsim::reaction_moments {
@@ -16,14 +17,24 @@ class Lookup {
         bool usable = false;
     };
 
+    struct PreparedSchedule {
+        std::vector<double> knots;
+        std::vector<double> boundaries;
+        std::vector<ReactionSegment> segments;
+    };
+
 public:
     struct Surface {
         CrossSectionQuery query;
         unsigned branch;
+        bool compiled;
         double cutoff;
         std::unordered_map<std::uint64_t, Cell> cells;
-        std::vector<double> knots;
-        std::vector<double> boundaries;
+        std::span<const double> knots;
+        std::span<const double> boundaries;
+        std::span<const ReactionSegment> schedule;
+        std::unordered_map<std::uint64_t, WeightedReaction> nodes;
+        std::shared_ptr<const PreparedSchedule> prepared;
     };
 
     void prepare(const std::shared_ptr<const DifferentialCrossSection> &provider) {
@@ -37,25 +48,16 @@ public:
     }
 
     Surface &surface(const CrossSectionQuery &query, unsigned branch, double cutoff,
-                     const DifferentialCrossSection &provider) {
+                     const DifferentialCrossSection &provider, bool compile = true) {
         for (auto &entry : surfaces_)
             if (entry.query.channel == query.channel && entry.query.detected == query.detected &&
                 entry.query.labCosine == query.labCosine && entry.query.screening == query.screening &&
-                entry.branch == branch && entry.cutoff == cutoff)
+                entry.branch == branch && entry.compiled == compile && entry.cutoff == cutoff)
                 return entry;
-        surfaces_.push_back({query, branch, cutoff, {}, {}, {}});
-        auto &entry = surfaces_.back();
-        if (branch == 0) {
-            if (const auto *r33 = dynamic_cast<const R33CrossSection *>(&provider)) {
-                r33->append_energy_boundaries(query.channel, query.detected, query.labCosine, entry.boundaries);
-                std::sort(entry.boundaries.begin(), entry.boundaries.end());
-            }
-            provider.append_weighting_knots(query.channel, query.detected, query.labCosine, entry.knots);
-            append_kinematic_thresholds(query.channel, query.detected, query.labCosine, entry.knots);
-            std::sort(entry.knots.begin(), entry.knots.end());
-            entry.knots.erase(std::unique(entry.knots.begin(), entry.knots.end()), entry.knots.end());
-        }
-        return entry;
+        auto prepared = prepare_schedule(provider, query, branch, compile);
+        surfaces_.push_back({query, branch, compile, cutoff, {}, prepared->knots, prepared->boundaries,
+                             prepared->segments, {}, std::move(prepared)});
+        return surfaces_.back();
     }
 
     WeightedReaction evaluate(Surface &surface, const DifferentialCrossSection &provider,
@@ -63,7 +65,7 @@ public:
         const auto exact = [&](double energy, double v, double bound) {
             auto query = surface.query;
             query.energyKeV = energy;
-            return integrate(provider, query, surface.branch, v, surface.cutoff, bound, knots);
+            return integrate(provider, query, surface.branch, v, surface.cutoff, bound, knots, false, surface.schedule);
         };
         const double sigma = std::sqrt(variance);
         if (!(sigma >= .125 && sigma <= 1024. && mean > 0. && mean <= 1e6))
@@ -106,24 +108,37 @@ public:
                     if (!entry.cells.empty() && &entry != &surface) {
                         cells_ -= entry.cells.size();
                         entry.cells.clear();
+                        entry.nodes.clear();
                         break;
                     }
             }
             auto &cell = surface.cells[key];
             ++cells_;
             constexpr auto infinite = std::numeric_limits<double>::infinity();
-            cell.corners = {exact(left, lowSigma * lowSigma, infinite),
-                            exact(right, lowSigma * lowSigma, infinite),
-                            exact(left, highSigma * highSigma, infinite),
-                            exact(right, highSigma * highSigma, infinite)};
+            const auto corner = [&](double energy, double width, int widthRow) {
+                // All supported energy spacings are multiples of 1/32 keV,
+                // including the capped spacing across width octaves.
+                const auto energyIndex = static_cast<std::uint32_t>(32. * energy);
+                const auto nodeKey = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(widthRow)) << 32) |
+                                     energyIndex;
+                if (const auto node = surface.nodes.find(nodeKey); node != surface.nodes.end())
+                    return node->second;
+                if (surface.nodes.size() == 4096)
+                    surface.nodes.erase(surface.nodes.begin());
+                const auto result = exact(energy, width * width, infinite);
+                surface.nodes.emplace(nodeKey, result);
+                return result;
+            };
+            cell.corners = {corner(left, lowSigma, row), corner(right, lowSigma, row),
+                            corner(left, highSigma, row + 1), corner(right, highSigma, row + 1)};
             const double centerEnergy = std::midpoint(left, right);
             const double centerSigma = std::midpoint(lowSigma, highSigma);
             const auto reference = exact(centerEnergy, centerSigma * centerSigma, infinite);
             const auto estimate = interpolate(cell, centerEnergy, .5, .5);
             double smallest = reference.crossSection, largest = smallest;
-            for (const auto &corner : cell.corners) {
-                smallest = std::min(smallest, corner.crossSection);
-                largest = std::max(largest, corner.crossSection);
+            for (const auto &node : cell.corners) {
+                smallest = std::min(smallest, node.crossSection);
+                largest = std::max(largest, node.crossSection);
             }
             cell.usable = largest == 0. ||
                 (smallest > 0. && largest <= 1.5 * smallest &&
@@ -139,6 +154,49 @@ public:
     }
 
 private:
+    std::shared_ptr<const PreparedSchedule> prepare_schedule(const DifferentialCrossSection &provider,
+                                                             const CrossSectionQuery &query, unsigned branch,
+                                                             bool compile) {
+        const auto build = [&] {
+            auto result = std::make_shared<PreparedSchedule>();
+            if (const auto *r33 = dynamic_cast<const R33CrossSection *>(&provider)) {
+                r33->append_energy_boundaries(query.channel, query.detected, query.labCosine, result->boundaries);
+                std::sort(result->boundaries.begin(), result->boundaries.end());
+            }
+            provider.append_weighting_knots(query.channel, query.detected, query.labCosine, result->knots);
+            append_kinematic_thresholds(query.channel, query.detected, query.labCosine, result->knots);
+            std::sort(result->knots.begin(), result->knots.end());
+            result->knots.erase(std::unique(result->knots.begin(), result->knots.end()), result->knots.end());
+            if (compile)
+                result->segments = compile_schedule(provider, query, branch, result->knots);
+            return result;
+        };
+        const auto owner = provider_.lock();
+        if (owner.get() != &provider)
+            return build();
+        struct Entry {
+            std::weak_ptr<const DifferentialCrossSection> provider;
+            CrossSectionQuery query;
+            unsigned branch;
+            bool compiled;
+            std::shared_ptr<const PreparedSchedule> schedule;
+        };
+        static std::mutex mutex;
+        static std::deque<Entry> shared;
+        const std::lock_guard lock(mutex);
+        for (const auto &entry : shared)
+            if (entry.provider.lock() == owner && entry.branch == branch && entry.compiled == compile &&
+                entry.query.channel == query.channel && entry.query.detected == query.detected &&
+                entry.query.labCosine == query.labCosine && entry.query.screening == query.screening)
+                return entry.schedule;
+        std::erase_if(shared, [](const Entry &entry) { return entry.provider.expired(); });
+        if (shared.size() >= 128)
+            shared.pop_front();
+        auto schedule = build();
+        shared.push_back({owner, query, branch, compile, schedule});
+        return schedule;
+    }
+
     static WeightedReaction interpolate(const Cell &cell, double mean, double x, double y) {
         x = std::clamp(x, 0., 1.);
         y = std::clamp(y, 0., 1.);

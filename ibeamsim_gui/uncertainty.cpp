@@ -2,6 +2,7 @@
 #include "uncertainty_report.h"
 
 #include <uncertainty.h>
+#include <QLocale>
 #include <QAction>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -85,6 +86,8 @@ struct Window::UncertaintyState {
     std::stop_source stop;
     std::atomic_size_t finished=0, spectra=0;
     Clock::time_point started=Clock::now();
+    std::size_t displayedSpectra=0;
+    double displayedSeconds=0.;
     std::shared_ptr<UncertaintyReport> report;
     QString failure;
 
@@ -342,7 +345,7 @@ void Window::startUncertainty() {
         simulateAction_->setEnabled(false);
         startFitAction_->setEnabled(false);
         uncertaintyAction_->setEnabled(false);
-        stopFitAction_->setEnabled(true);
+        stopCalculationAction_->setEnabled(true);
         lockAnalysisEditors(true);
         plotWarnings_->hide();
         plotStatus_->setToolTip({});
@@ -409,17 +412,25 @@ void Window::stopUncertainty() {
 void Window::updateUncertainty() {
     if (!uncertaintyState_)
         return;
-    const auto &state=*uncertaintyState_;
+    auto &state=*uncertaintyState_;
     const auto elapsed=std::chrono::duration<double>(Clock::now()-state.started).count();
-    const auto rate=QString::number(state.spectra.load()/std::max(.001,elapsed),'f',0);
+    const auto spectra=state.spectra.load();
+    const auto recent=(spectra-state.displayedSpectra)/std::max(.001,elapsed-state.displayedSeconds);
+    state.displayedSpectra=spectra;
+    state.displayedSeconds=elapsed;
+    const double average=spectra/std::max(.001,elapsed);
+    const QLocale locale;
+    const auto rate=QString("%1 / %2 spectra/s (current / avg)")
+        .arg(locale.toString(recent,'f',recent>0. && recent<10. ? 1 : 0),
+             locale.toString(average,'f',average>0. && average<10. ? 1 : 0));
     const auto stopping=state.stop.stop_requested() ? "Stopping · " : "";
     if (!state.options.bootstrap) {
-        plotStatus_->setText(QString("%1Hessian · %2 spectra/s · %3 spectra").arg(stopping,rate).arg(state.spectra.load()));
+        plotStatus_->setText(QString("%1Hessian · %2 · %3 spectra").arg(stopping,rate).arg(locale.toString(static_cast<qulonglong>(spectra))));
         return;
     }
     const auto done=state.finished.load(), requested=state.options.replicas;
     const auto eta=done ? QString("%1 s").arg(std::ceil(elapsed*(requested-done)/done),0,'f',0) : QString("—");
-    plotStatus_->setText(QString("%1Bootstrap · fitted %2/%3 · %4 spectra/s · ETA %5")
+    plotStatus_->setText(QString("%1Bootstrap · fitted %2/%3 · %4 · ETA %5")
                          .arg(stopping).arg(done).arg(requested).arg(rate,eta));
 }
 
@@ -433,7 +444,7 @@ void Window::finishUncertainty() {
     simulateAction_->setEnabled(true);
     startFitAction_->setEnabled(true);
     uncertaintyAction_->setEnabled(true);
-    stopFitAction_->setEnabled(false);
+    stopCalculationAction_->setEnabled(false);
     if (!state->failure.isEmpty()) {
         plotStatus_->setText("Uncertainty analysis failed");
         error(state->failure);
@@ -512,7 +523,7 @@ bool Window::smokeUncertainty() {
         return false;
     }
     startUncertainty();
-    stopFitAction_->trigger();
+    stopCalculationAction_->trigger();
     const bool stopped=wait() && plotStatus_->text().contains("stopped");
     if (!stopped)
         qWarning() << "Uncertainty cancellation smoke test:" << plotStatus_->text();

@@ -427,46 +427,54 @@ double R33CrossSection::weighting_value(const CrossSectionQuery &query) const {
     return evaluate(query, query.energyKeV, query.energyKeV, nullptr, true);
 }
 
+R33CrossSection::WeightingRegion R33CrossSection::weighting_region(const CrossSectionQuery &query) const {
+    bool explicitRutherford = false, coveredRutherford = false;
+    const auto channel = channels_.find(channel_key(query.channel));
+    if (channel != channels_.end())
+        for (const auto i : channel->second) {
+            const auto &entry = tables_[i];
+            if (!entry.matches(query.channel, query.detected, query.labCosine))
+                continue;
+            if (query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV) {
+                if (entry.table)
+                    return {&*entry.table};
+                coveredRutherford = true;
+            }
+            explicitRutherford |= !entry.table;
+        }
+    if (!query.channel.elastic())
+        return {};
+    const auto natural = natural_.find(entrance_key(query.channel.projectile, {query.channel.target.atomicNumber, 0, 0.}));
+    if (natural != natural_.end())
+        for (const auto i : natural->second) {
+            const auto &entry = tables_[i];
+            if (entry.matches(query.channel, query.detected, query.labCosine) &&
+                query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV)
+                return {&*entry.table, true, false, entry.naturalRutherfordAtOne};
+        }
+    return {nullptr, false, coveredRutherford || !explicitRutherford};
+}
+
 double R33CrossSection::evaluate(const CrossSectionQuery &query, double lo, double hi,
                                 CrossSectionCursor *cursor, bool weighting) const {
-    const auto rutherford = [&] {
+    const auto region = weighting_region(query);
+    if (!region.table) {
+        if (!region.rutherford)
+            return 0.;
         return weighting ? RutherfordCrossSection{}.weighting_value(query)
                          : RutherfordCrossSection{}.mean_mb_per_sr(query, lo, hi);
-    };
-    bool explicitRutherford = false;
-    const auto channel = channels_.find(channel_key(query.channel));
-    bool coveredRutherford=false;
-    if (channel!=channels_.end()) for (const auto i : channel->second) {
-        const auto &entry = tables_[i];
-        if (!entry.matches(query.channel, query.detected, query.labCosine))
-            continue;
-        if (query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV) {
-            if (entry.table)
-                return cursor ? entry.table->ordered_mb_per_sr(query, lo, hi, *cursor)
-                              : entry.table->mean_mb_per_sr(query, lo, hi);
-            coveredRutherford=true;
-        }
-        explicitRutherford |= !entry.table;
     }
-    if (!query.channel.elastic())
-        return 0.;
-    const auto natural=natural_.find(entrance_key(query.channel.projectile,{query.channel.target.atomicNumber,0,0.}));
-    if (natural!=natural_.end()) for (const auto i:natural->second) {
-        const auto &entry=tables_[i];
-        if (!entry.matches(query.channel,query.detected,query.labCosine) ||
-            query.energyKeV<entry.minimumKeV || query.energyKeV>entry.maximumKeV)
-            continue;
-        const auto value = cursor ? entry.table->ordered_tabulated_value(query.energyKeV, *cursor)
-                                  : entry.table->tabulated_value(query.energyKeV);
-        auto normalization=query;
-        normalization.screening=RutherfordScreening::none;
-        const auto isotopeYield=RutherfordCrossSection{}.mb_per_sr(normalization);
-        if (entry.units==CrossSectionUnits::rutherford_ratio)
-            return isotopeYield*value;
-        // Bare elastic Rutherford depends on energy as E^-2 at fixed lab angle.
-        return value*(isotopeYield*query.energyKeV*query.energyKeV/entry.naturalRutherfordAtOne);
-    }
-    return coveredRutherford || !explicitRutherford ? rutherford() : 0.;
+    if (!region.natural)
+        return cursor ? region.table->ordered_mb_per_sr(query, lo, hi, *cursor)
+                      : region.table->mean_mb_per_sr(query, lo, hi);
+    const auto value = cursor ? region.table->ordered_tabulated_value(query.energyKeV, *cursor)
+                              : region.table->tabulated_value(query.energyKeV);
+    auto normalization = query;
+    normalization.screening = RutherfordScreening::none;
+    const auto isotopeYield = RutherfordCrossSection{}.mb_per_sr(normalization);
+    if (region.table->units() == CrossSectionUnits::rutherford_ratio)
+        return isotopeYield * value;
+    return value * (isotopeYield * query.energyKeV * query.energyKeV / region.naturalRutherfordAtOne);
 }
 
 void R33CrossSection::append_reactions(Ion projectile, Ion target, DetectedProduct detected,

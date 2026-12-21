@@ -268,6 +268,8 @@ struct Window::FitState {
     const std::size_t budget;
     const FitClock::time_point started=FitClock::now();
     std::mutex mutex;
+    std::size_t displayedSpectra=0;
+    double displayedSeconds=0.;
     std::optional<ibeamfit::Result> best;
     ibeamfit::Progress progress;
     std::optional<FitClock::time_point> completed;
@@ -855,7 +857,7 @@ void Window::startFit() {
         simulateAction_->setEnabled(false);
         startFitAction_->setEnabled(false);
         uncertaintyAction_->setEnabled(false);
-        stopFitAction_->setEnabled(true);
+        stopCalculationAction_->setEnabled(true);
         lockAnalysisEditors(true);
         plotWarnings_->hide();
         simulationWarnings_.clear();
@@ -944,7 +946,11 @@ QString Window::simulationFitScore() const {
     return " · χ² unavailable";
 }
 
-void Window::stopFit() {
+void Window::stopCalculation() {
+    if (simulationStop_) {
+        simulationStop_->request_stop();
+        plotStatus_->setText("Stopping calculation...");
+    }
     stopUncertainty();
     if (fitState_)
         fitState_->stop=true;
@@ -974,7 +980,13 @@ void Window::updateFit() {
     const double seconds=std::chrono::duration<double>(completed.value_or(FitClock::now())-fitState_->started).count();
     const double rate=seconds>0. ? static_cast<double>(progress.spectra)/seconds : 0.;
     const auto locale=QLocale();
-    const auto speed=rate>0. ? locale.toString(rate,'f',rate<10. ? 1 : 0)+" spectra/s" : QString("— spectra/s");
+    const auto average=locale.toString(rate,'f',rate>0. && rate<10. ? 1 : 0);
+    const double interval=seconds-fitState_->displayedSeconds;
+    const auto recent=interval>0. ? (progress.spectra-fitState_->displayedSpectra)/interval : 0.;
+    fitState_->displayedSpectra=progress.spectra;
+    fitState_->displayedSeconds=seconds;
+    const auto rates=QString("%1 / %2 spectra/s (current / avg)")
+        .arg(locale.toString(recent,'f',recent>0. && recent<10. ? 1 : 0),average);
     const auto evaluations=locale.toString(static_cast<qulonglong>(progress.evaluations));
     const auto chiSquared=std::isfinite(progress.best_cost)
         ? QString(" · χ² %1").arg(progress.best_cost,0,'g',7) : QString{};
@@ -1027,7 +1039,7 @@ void Window::updateFit() {
         const auto eta=progress.evaluations>0 ? fitDuration(seconds*static_cast<double>(remaining)/progress.evaluations,true)
                                               : QString("—");
         plotStatus_->setText(QString("%1 · %2 · ETA %3 · %4/%5 candidates%6")
-            .arg(fitState_->stop.load() ? "Stopping" : "Fitting",speed,eta,evaluations,
+            .arg(fitState_->stop.load() ? "Stopping" : "Fitting",rates,eta,evaluations,
                  locale.toString(static_cast<qulonglong>(budget)),chiSquared));
     }
     if (finished) {
@@ -1038,11 +1050,11 @@ void Window::updateFit() {
         startFitAction_->setEnabled(true);
         uncertaintyAction_->setEnabled(true);
         simulateAction_->setEnabled(true);
-        stopFitAction_->setEnabled(false);
+        stopCalculationAction_->setEnabled(false);
         const bool failed=!failure.isEmpty() || !result || !result->feasible();
         const auto status=failed ? "Fit failed" : result->status=="cancelled" ? "Fit stopped" : "Fit complete";
         const auto summary=QString("%1 · %2 avg · Elapsed %3 · %4 spectra%5")
-            .arg(status,speed,fitDuration(seconds),locale.toString(static_cast<qulonglong>(progress.spectra)),chiSquared);
+            .arg(status,average+" spectra/s",fitDuration(seconds),locale.toString(static_cast<qulonglong>(progress.spectra)),chiSquared);
         plotStatus_->setText(elementalError.isEmpty() ? summary : summary+" · Elemental calculation failed");
         plotStatus_->setToolTip(elementalError.isEmpty() ? summary : summary+"\n"+elementalError);
         if (failed)

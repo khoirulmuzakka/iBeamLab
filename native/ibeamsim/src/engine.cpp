@@ -105,6 +105,7 @@ struct TargetIsotope {
     KinematicSolutions atOneKeV;
     std::array<double, 2> sigma;
     std::array<double, 2> angularDerivativePerKeV{};
+    std::array<double, 2> acceptanceDerivativePerKeV{};
     ibeamcore::Counts *elementCounts = nullptr;
     mutable std::array<SharedFace, 2> rearFaces{};
     mutable CrossSectionCursor crossSectionCursor{};
@@ -300,6 +301,66 @@ struct ScatteringGeometry {
     }
 };
 
+struct AngularAcceptance {
+    double beta, polarSigma, transverseSigma;
+    double polarCosineDerivative, transverseCosineDerivative;
+    double exitSlope;
+    bool usePerturbedRays;
+};
+
+double energy_per_scattering_cosine(const ReactionChannel &channel, DetectedProduct detected,
+                                    double cosine, double incident, double energy) {
+    const double mass = (detected == DetectedProduct::first ? channel.first : channel.second).massU;
+    const double total = channel.first.massU + channel.second.massU;
+    const double p = std::sqrt(2. * channel.projectile.massU * incident);
+    const double q = std::sqrt(2. * mass * energy);
+    const double radial = q - p * mass / total * cosine;
+    return radial != 0. ? p * q * q / (total * radial) : std::numeric_limits<double>::quiet_NaN();
+}
+
+std::optional<AngularAcceptance> angular_acceptance(const DetectorAcceptance &data,
+                                                    const ibeamcore::Geometry &geometry) {
+    for (double size : {data.beamWidthMm, data.beamHeightMm, data.apertureWidthMm, data.apertureHeightMm})
+        if (!(size >= 0.) || !std::isfinite(size))
+            throw std::invalid_argument("detector geometry dimensions must be finite and nonnegative");
+    const auto height = [](ApertureShape shape, double width, double value) {
+        return shape == ApertureShape::circular ? width : value;
+    };
+    const double apertureHeight = height(data.apertureShape, data.apertureWidthMm, data.apertureHeightMm);
+    if (!(data.apertureWidthMm > 0. && apertureHeight > 0.))
+        return std::nullopt;
+    if (!(data.distanceMm > 0.) || !std::isfinite(data.distanceMm))
+        throw std::invalid_argument("detector aperture distance must be finite and positive");
+
+    const double alpha = geometry.incidenceAngle * degrees, beta = geometry.exitAngle * degrees;
+    const double theta = geometry.scatteringAngle * degrees;
+    const double cosAlpha = std::cos(alpha), cosBeta = std::cos(beta);
+    const double sinBeta = std::sin(beta), sinTheta = std::sin(theta);
+    const auto shapeSigma = [](ApertureShape shape) {
+        // Standard deviation of one coordinate on a uniform disc or rectangle.
+        return shape == ApertureShape::circular ? .25 : 1. / std::sqrt(12.);
+    };
+    const double beam = shapeSigma(data.beamShape) / data.distanceMm;
+    const double aperture = shapeSigma(data.apertureShape) / data.distanceMm;
+    const double polar = std::hypot(aperture * data.apertureWidthMm,
+                                   beam * data.beamWidthMm * cosBeta / cosAlpha);
+    const double transverse = std::hypot(aperture * apertureHeight,
+        beam * height(data.beamShape, data.beamWidthMm, data.beamHeightMm));
+    const double projection = cosBeta * std::cos(theta) + cosAlpha;
+    double derivative = std::copysign(sinTheta, projection);
+    if (data.position == DetectorPosition::cornell)
+        derivative = sinBeta / cosAlpha;
+    else if (data.position == DetectorPosition::general && std::abs(sinBeta) > 1e-10)
+        derivative = projection / sinBeta;
+    derivative = std::clamp(derivative, -sinTheta, sinTheta);
+    const double orthogonal = std::sqrt(std::max(0., sinTheta * sinTheta - derivative * derivative));
+    if (polar >= std::abs(beta - std::numbers::pi / 2.))
+        throw std::invalid_argument("detector acceptance crosses grazing exit; reduce the aperture or move the detector");
+    const double slope = -std::tan(beta);
+    const bool wide = std::max(polar, transverse) > .075 || std::abs(polar * slope) > .12;
+    return AngularAcceptance{beta, polar, transverse, derivative, orthogonal, slope, wide};
+}
+
 struct CollisionPath {
     const ibeamcore::Experiment &experiment;
     const ibeamcore::DetectorFoil *foil;
@@ -315,6 +376,7 @@ struct CollisionPath {
     std::size_t rangeSteps;
     double rangeSpacing;
     const ExitMaterialPath *materialPath;
+    std::optional<AngularAcceptance> acceptance;
 };
 
 struct BrickFace {
@@ -371,7 +433,10 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     const bool asymmetric = settings.straggling.distribution == StragglingDistribution::asymmetric_gaussian;
     const bool electronicSkew = has_electronic_skew(settings);
     const bool lookupWeighting = settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup;
-    if (lookupWeighting)
+    const bool prepareWeighting = lookupWeighting ||
+        (settings.crossSection.weighting != CrossSectionWeighting::fast &&
+         settings.crossSection.smoothWeighting.value_or(false));
+    if (prepareWeighting)
         work.reactionLookup.prepare(crossSectionOwner);
     const auto foil = std::find_if(experiment.sample.foils.begin(), experiment.sample.foils.end(),
         [&](const auto &item) { return item.measurement == measurement.label; });
@@ -482,10 +547,13 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                 materialPath = &work.exitMaterialPath;
         }
     }
+    const auto acceptance = settings.straggling.geometrical.value_or(true) &&
+                            configuration != settings.measurements.end()
+        ? angular_acceptance(configuration->acceptance, geometry) : std::nullopt;
     const CollisionPath path{experiment, foil == experiment.sample.foils.end() ? nullptr : &*foil,
                              crossSection, detected, settings.crossSection.rutherfordScreening,
                              cosOut, cosLab, detectorSigma, incidentUpper, scatter ? &*scatteringGeometry : nullptr, output, work, calibration,
-                             straggle, asymmetric, rangeSteps, rangeSpacing, materialPath};
+                             straggle, asymmetric, rangeSteps, rangeSpacing, materialPath, acceptance};
     for (std::size_t i = 0; i < layers.size() && energy > settings.transport.cutoffKeV; ++i) {
         const auto &layer = layers[i];
         const auto coefficients = [&]() -> std::span<const multiple_scattering::ElementCoefficient> {
@@ -546,15 +614,19 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                         if constexpr (scatter)
                             target.angularDerivativePerKeV[j] =
                                 scatteringGeometry->angular_derivative(channel, detected, 1., target.atOneKeV.values[j].energyKeV);
+                        if (path.acceptance && !path.acceptance->usePerturbedRays)
+                            target.acceptanceDerivativePerKeV[j] = energy_per_scattering_cosine(
+                                channel, detected, cosLab, 1., target.atOneKeV.values[j].energyKeV);
                         target.sigma[j] = fwhmToSigma * std::hypot(measurement.detector.resolution,
                             measurement.beam.spread * target.atOneKeV.values[j].energyKeV);
                     }
-                    if (lookupWeighting) {
+                    if (prepareWeighting) {
                         const CrossSectionQuery query{channel, detected, 0., cosLab, {}, 0, path.screening};
                         const auto branches = target.elastic ? target.atOneKeV.size : (cosLab <= 0. ? 1u : 2u);
                         for (unsigned branch = 0; branch < branches; ++branch)
                             target.weightingLookup[branch] = &work.reactionLookup.surface(
-                                query, branch, settings.transport.cutoffKeV, crossSection);
+                                query, branch, settings.transport.cutoffKeV, crossSection,
+                                settings.crossSection.compileWeightingSchedule);
                     } else if (accurate) {
                         auto &knots = target.weightingKnots;
                         crossSection.append_weighting_knots(channel, detected, cosLab, knots);
@@ -879,14 +951,27 @@ std::optional<double> exit_threshold(ProductRanges &plan, const CollisionPath &p
     return std::nullopt;
 }
 
+struct RaySensitivity {
+    double energy = 1.;
+    double beta = 0.;
+
+    void advance(double scale, double pathDerivative) {
+        energy *= scale;
+        beta = scale * beta + pathDerivative;
+    }
+};
+
 template <bool scatter = false>
 void transport_ejectile(const IBeamEngine &simulator, const CalculationSettings &settings,
                         const Ejectile &job, double position, double &energy, double *variance,
                         multiple_scattering::Moments *scattering = nullptr,
-                        std::size_t face = 0, double *third = nullptr) {
+                        std::size_t face = 0, double *third = nullptr,
+                        std::optional<double> exitCosine = std::nullopt,
+                        RaySensitivity *acceptance = nullptr) {
     if (!settings.stopping.electronic)
         return;
     const auto &path = *job.brick->path;
+    const double cosOut = exitCosine.value_or(path.cosOut);
     const auto &channel = job.target->channel;
     const auto moving = path.detected == DetectedProduct::first ? channel.first : channel.second;
     auto *outgoingVariance = path.straggle ? variance : nullptr;
@@ -896,26 +981,32 @@ void transport_ejectile(const IBeamEngine &simulator, const CalculationSettings 
     std::span<const double> angularWidths;
     if constexpr (scatter)
         angularWidths = path.scattering->ray_widths(settings.scattering.smallAngleModel, moving, layers, i,
-                                                    job.brick->sequence, face, position, path.cosOut);
+                                                    job.brick->sequence, face, position, cosOut);
+    const auto sensitivity = [&](const SegmentPowers &powers, const ibeamcore::Layer &material,
+                                 double initialEnergy) {
+        const double initial = powers.available ? powers.initial :
+            stopping(settings, moving, material, initialEnergy);
+        const double final = powers.available ? powers.final : stopping(settings, moving, material, energy);
+        return std::pair{initial > 0. ? final / initial : 1., final};
+    };
     auto through = [&](std::size_t index, double distance) {
         const double initialEnergy = energy;
         SegmentPowers powers;
-        auto *table = plan ? planned_table(path.work, plan->layers[index], moving, layers[index]) : nullptr;
-        energy = transport<scatter>(simulator, settings, moving, layers[index], energy, distance,
-                                    table, plan ? plan->steps : 0,
-                                    path.rangeSpacing, outgoingVariance, path.straggle, &powers, path.straggle ? third : nullptr);
+        const auto &material = layers[index];
+        auto *table = plan ? planned_table(path.work, plan->layers[index], moving, material) : nullptr;
+        energy = transport<scatter>(simulator, settings, moving, material, energy, distance,
+                                    table, plan ? plan->steps : 0, path.rangeSpacing, outgoingVariance,
+                                    path.straggle, (scatter || acceptance) ? &powers : nullptr,
+                                    path.straggle ? third : nullptr);
         if constexpr (scatter) {
-            if (distance > 0 && energy > settings.transport.cutoffKeV) {
-                const auto &material = layers[index];
-                const double initialPower = powers.available ? powers.initial :
-                    stopping(settings, moving, material, initialEnergy);
-                const double finalPower = powers.available ? powers.final :
-                    stopping(settings, moving, material, energy);
+            if (distance > 0. && energy > settings.transport.cutoffKeV) {
+                const auto [scale, final] = sensitivity(powers, material, initialEnergy);
                 const double increment = angularWidths[index] / (initialEnergy * energy);
-                const double slope = path.scattering->outSlope;
-                scattering->advance(increment, finalPower * distance * slope,
-                                    initialPower > 0 ? finalPower / initialPower : 1.);
+                scattering->advance(increment, final * distance * path.scattering->outSlope, scale);
             }
+        } else if (acceptance && distance > 0. && energy > settings.transport.cutoffKeV) {
+            const auto [scale, final] = sensitivity(powers, material, initialEnergy);
+            acceptance->advance(scale, final * distance * path.acceptance->exitSlope);
         }
     };
     if (path.materialPath) {
@@ -925,8 +1016,8 @@ void transport_ejectile(const IBeamEngine &simulator, const CalculationSettings 
         const auto [run, offset] = path.materialPath->locations[i];
         const auto &current = runs[run];
         const double depth = offset + position;
-        const double cosine = std::abs(path.cosOut);
-        if (path.cosOut > 0.) {
+        const double cosine = std::abs(cosOut);
+        if (cosOut > 0.) {
             through(current.layer, depth / cosine);
             for (auto j = run; j > 0 && energy > settings.transport.cutoffKeV; --j)
                 through(runs[j - 1].layer, runs[j - 1].thickness / cosine);
@@ -935,14 +1026,14 @@ void transport_ejectile(const IBeamEngine &simulator, const CalculationSettings 
             for (auto j = run + 1; j < runs.size() && energy > settings.transport.cutoffKeV; ++j)
                 through(runs[j].layer, runs[j].thickness / cosine);
         }
-    } else if (path.cosOut > 0) {
-        through(i, position / path.cosOut);
+    } else if (cosOut > 0) {
+        through(i, position / cosOut);
         for (auto j = i; j > 0 && energy > settings.transport.cutoffKeV; --j)
-            through(j - 1, layers[j - 1].thickness / path.cosOut);
+            through(j - 1, layers[j - 1].thickness / cosOut);
     } else {
-        through(i, (layers[i].thickness - position) / -path.cosOut);
+        through(i, (layers[i].thickness - position) / -cosOut);
         for (auto j = i + 1; j < layers.size() && energy > settings.transport.cutoffKeV; ++j)
-            through(j, layers[j].thickness / -path.cosOut);
+            through(j, layers[j].thickness / -cosOut);
     }
     if (path.foil) {
         for (std::size_t index = 0; index < path.foil->layers.size(); ++index) {
@@ -951,15 +1042,16 @@ void transport_ejectile(const IBeamEngine &simulator, const CalculationSettings 
                 break;
             const double initialEnergy = energy;
             auto *table = plan ? planned_table(path.work, plan->foil[index], moving, filter) : nullptr;
-            energy = transport(simulator, settings, moving, filter, energy,
+            SegmentPowers powers;
+            energy = transport<scatter>(simulator, settings, moving, filter, energy,
                                filter.thickness / std::cos(path.foil->incidenceAngle * degrees),
-                               table, plan ? plan->steps : 0, path.rangeSpacing, outgoingVariance, path.straggle, nullptr, path.straggle ? third : nullptr);
+                               table, plan ? plan->steps : 0, path.rangeSpacing, outgoingVariance, path.straggle,
+                               (scatter || acceptance) ? &powers : nullptr, path.straggle ? third : nullptr);
             if constexpr (scatter) {
-                if (energy > settings.transport.cutoffKeV) {
-                    const double initialPower = stopping(settings, moving, filter, initialEnergy);
-                    const double finalPower = stopping(settings, moving, filter, energy);
-                    scattering->advance(0., 0., initialPower > 0 ? finalPower / initialPower : 1.);
-                }
+                if (energy > settings.transport.cutoffKeV)
+                    scattering->advance(0., 0., sensitivity(powers, filter, initialEnergy).first);
+            } else if (acceptance && filter.thickness > 0. && energy > settings.transport.cutoffKeV) {
+                acceptance->advance(sensitivity(powers, filter, initialEnergy).first, 0.);
             }
         }
     }
@@ -1005,6 +1097,38 @@ std::optional<KinematicSolution> brick_kinematics(const Ejectile &job, double in
     return solutions.values[job.branch];
 }
 
+double geometrical_variance(const IBeamEngine &simulator, const CalculationSettings &settings,
+                            const Ejectile &job, double position, double incident) {
+    const auto &path = *job.brick->path;
+    const auto &geometry = *path.acceptance;
+    const auto ray = [&](double cosine, double exitCosine) -> std::optional<double> {
+        const auto solutions = two_body(job.target->channel, path.detected, incident,
+                                        std::clamp(cosine, -1., 1.));
+        if (job.branch >= solutions.size)
+            return std::nullopt;
+        double energy = solutions.values[job.branch].energyKeV;
+        transport_ejectile(simulator, settings, job, position, energy, nullptr,
+                           nullptr, 0, nullptr, exitCosine);
+        if (energy <= settings.transport.cutoffKeV)
+            return std::nullopt;
+        return energy;
+    };
+    const auto variance = [&](double angle, double derivative, bool polar) {
+        if (angle == 0. || (!polar && derivative == 0.))
+            return 0.;
+        const double center = path.cosLab * std::cos(angle);
+        const double offset = derivative * std::sin(angle);
+        const auto a = ray(center - offset, polar ? std::cos(geometry.beta - angle) : path.cosOut);
+        const auto b = ray(center + offset, polar ? std::cos(geometry.beta + angle) : path.cosOut);
+        if (!a || !b)
+            return 0.;
+        const double half = (*b - *a) * .5;
+        return half * half;
+    };
+    return variance(geometry.polarSigma, geometry.polarCosineDerivative, true) +
+           variance(geometry.transverseSigma, geometry.transverseCosineDerivative, false);
+}
+
 template <bool scatter = false>
 FaceArrival transport_brick_position(const IBeamEngine &simulator, const CalculationSettings &settings,
                                      const Ejectile &job, double fraction, bool propagateVariance,
@@ -1025,6 +1149,25 @@ FaceArrival transport_brick_position(const IBeamEngine &simulator, const Calcula
         ? cube(derivative) * (conditioned ? conditioned->third
             : std::lerp(brick.front.third, brick.rear.third, fraction)) : 0.;
     auto *thirdState = path.asymmetric && propagateVariance ? &third : nullptr;
+    const double kinematicSlope = path.acceptance && !path.acceptance->usePerturbedRays
+        ? (job.target->elastic ? job.target->acceptanceDerivativePerKeV[job.branch] * incident
+                               : energy_per_scattering_cosine(job.target->channel, path.detected,
+                                                              path.cosLab, incident, energy))
+        : 0.;
+    const auto angular = [&](double energyScale, double exitSlope) {
+        if (!path.acceptance || energy <= settings.transport.cutoffKeV)
+            return 0.;
+        const auto &geometry = *path.acceptance;
+        if (geometry.usePerturbedRays || !std::isfinite(kinematicSlope))
+            return geometrical_variance(simulator, settings, job, position, incident);
+        // dE_f = (S_f/S_i)dE_i - S_f dL. Use the same angle perturbation
+        // for the kinematic change and the outgoing path-length change.
+        const double polar = (energyScale * kinematicSlope * geometry.polarCosineDerivative + exitSlope) *
+                             geometry.polarSigma;
+        const double transverse = energyScale * kinematicSlope * geometry.transverseCosineDerivative *
+                                  geometry.transverseSigma;
+        return polar * polar + transverse * transverse;
+    };
     if constexpr (scatter) {
         const double ejectileEnergy = energy;
         multiple_scattering::Moments outgoing;
@@ -1048,11 +1191,13 @@ FaceArrival transport_brick_position(const IBeamEngine &simulator, const Calcula
                 spread = scattering_variance(job, incoming, outgoing, incident, ejectileEnergy, derivative);
             }
         }
-        return {energy, variance, spread, third};
+        return {energy, variance, spread + angular(outgoing.energySensitivity, outgoing.angleSensitivity), third};
     } else {
+        RaySensitivity sensitivity;
         transport_ejectile(simulator, settings, job, position, energy, propagateVariance ? &variance : nullptr,
-                           nullptr, 0, thirdState);
-        return {energy, variance, 0., third};
+                           nullptr, 0, thirdState, std::nullopt,
+                           path.acceptance && !path.acceptance->usePerturbedRays ? &sensitivity : nullptr);
+        return {energy, variance, angular(sensitivity.energy, sensitivity.beta), third};
     }
 }
 
@@ -1171,25 +1316,23 @@ void render_ejectile(const IBeamEngine &simulator, const CalculationSettings &se
         const double crossing = std::midpoint(inside, outside);
         yield = visible_brick_yield(job, surviving, crossing);
         lower = settings.transport.cutoffKeV;
-        if (path.straggle || scatter) {
+        if (path.straggle || scatter || path.acceptance) {
             const auto center = transport_brick_position<scatter>(simulator, settings, job,
                 std::midpoint(surviving, crossing), path.straggle);
             third = center.third;
             if (path.straggle)
                 sigma = std::sqrt(center.variance + path.detectorSigma * path.detectorSigma);
-            if constexpr (scatter)
-                scatteringVariance = center.scatteringVariance;
+            scatteringVariance = center.scatteringVariance;
         }
     } else {
         if (faceVariance) {
             sigma = std::sqrt(std::midpoint(front.variance, back.variance) +
                               path.detectorSigma * path.detectorSigma);
         }
-        if constexpr (scatter)
-            scatteringVariance = std::midpoint(front.scatteringVariance, back.scatteringVariance);
+        scatteringVariance = std::midpoint(front.scatteringVariance, back.scatteringVariance);
     }
 
-    if constexpr (scatter)
+    if (scatteringVariance > 0.)
         sigma = std::sqrt(sigma * sigma + scatteringVariance);
 
     deposit_ejectile(settings, job, lower, upper, sigma, yield, third);
@@ -1201,7 +1344,9 @@ bool render_smooth_weighted_brick(const IBeamEngine &simulator, const Calculatio
     const auto &brick = *job.brick;
     const auto &path = *brick.path;
     const auto &target = *job.target;
-    if (!target.weightingLookup[job.branch])
+    if (!settings.crossSection.smoothWeighting.value_or(
+            settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup) ||
+        !target.weightingLookup[job.branch])
         return false;
     const double cutoff = settings.transport.cutoffKeV;
     const double low = brick.rear.energy, high = brick.front.energy;
@@ -1303,11 +1448,23 @@ bool render_smooth_weighted_brick(const IBeamEngine &simulator, const Calculatio
     if (lower <= cutoff + std::max(2. * (upper - lower), 5. * std::sqrt(variance)) ||
         upper - lower > .08 * lower)
         return false;
+    double spread = variance;
+    double third = std::midpoint(arrivalFront.third, arrivalBack.third);
+    if (!settings.crossSection.interpolateSmoothOutgoing) {
+        const auto midpoint = transport_brick_position<scatter>(simulator, settings, job, .5, true, &center);
+        if (midpoint.energy <= cutoff ||
+            std::abs(midpoint.energy - std::midpoint(lower, upper)) >
+                std::max(.05, .1 * std::sqrt(midpoint.variance + midpoint.scatteringVariance +
+                                             path.detectorSigma * path.detectorSigma)))
+            return false;
+        spread = midpoint.variance + midpoint.scatteringVariance;
+        third = midpoint.third;
+    }
     rear = {brick.sequence, back.crossSection, arrivalBack};
     const double yield = brick.exposure * target.fraction * (front.crossSection + 4. * center.crossSection +
                                                              back.crossSection) / 6e12;
-    deposit_ejectile(settings, job, lower, upper, std::sqrt(variance + path.detectorSigma * path.detectorSigma),
-                     yield, std::midpoint(arrivalFront.third, arrivalBack.third));
+    deposit_ejectile(settings, job, lower, upper, std::sqrt(spread + path.detectorSigma * path.detectorSigma),
+                     yield, third);
     return true;
 }
 
@@ -1323,7 +1480,7 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
     for (const auto &target : path.work.isotopes) {
         const auto branches = target.elastic ? target.atOneKeV.size : (path.cosLab <= 0. ? 1u : 2u);
         const auto *lookup = target.weightingLookup[0];
-        const auto knots = std::span(lookup ? lookup->knots : target.weightingKnots);
+        const auto knots = lookup ? lookup->knots : std::span<const double>(target.weightingKnots);
         if (!target.elastic && lookup && !lookup->boundaries.empty()) {
             // The complete incident support misses the tabulated reaction.
             const double extent = (path.asymmetric ? 16. : 8.) *
@@ -1341,16 +1498,20 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
                 const double variance = std::lerp(brick.front.variance, brick.rear.variance, position);
                 const CrossSectionQuery query{target.channel, path.detected, incident, path.cosLab, {}, 0, path.screening};
                 const auto collision = [&] {
+                    auto *surface = target.weightingLookup[branch];
+                    const auto schedule = surface ? std::span<const reaction_moments::ReactionSegment>(surface->schedule)
+                                                  : std::span<const reaction_moments::ReactionSegment>{};
                     if (path.asymmetric) {
                         const double third = std::lerp(brick.front.third, brick.rear.third, position);
                         return reaction_moments::integrate_asymmetric(path.crossSection, query, branch, variance,
-                            third, cutoff, path.incidentUpper, knots);
+                            third, cutoff, path.incidentUpper, knots, schedule);
                     }
-                    if (target.weightingLookup[branch])
-                        return path.work.reactionLookup.evaluate(*target.weightingLookup[branch], path.crossSection,
+                    if (surface && settings.crossSection.cacheWeightedMoments &&
+                        settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup)
+                        return path.work.reactionLookup.evaluate(*surface, path.crossSection,
                             incident, variance, path.incidentUpper, knots);
                     return reaction_moments::integrate(path.crossSection, query, branch, variance,
-                        cutoff, path.incidentUpper, knots);
+                        cutoff, path.incidentUpper, knots, false, schedule);
                 }();
                 if (collision.crossSection == 0.)
                     return {};
@@ -1432,6 +1593,75 @@ void fail_candidate(ibeamcore::simulation::Result &output, const std::exception 
         std::fill(spectrum.counts.begin(), spectrum.counts.end(), 0);
 }
 
+}
+
+std::vector<SurfaceEdge> IBeamEngine::surface_edges(const ibeamcore::Experiment &experiment) const {
+    experiment.validate();
+    const auto &measurement = experiment.setup.measurements.front();
+    const auto config = std::find_if(settings_.measurements.begin(), settings_.measurements.end(),
+        [&](const auto &item) { return item.measurement == measurement.label; });
+    const auto detected = config == settings_.measurements.end() ? DetectedProduct::first : config->detected;
+    const auto &provider = config != settings_.measurements.end() && config->crossSection
+        ? config->crossSection : settings_.crossSection.provider;
+    const auto foil = std::find_if(experiment.sample.foils.begin(), experiment.sample.foils.end(),
+        [&](const auto &item) { return item.measurement == measurement.label; });
+    const double incident = measurement.beam.energy;
+    const double cosine = std::cos(measurement.detector.geometry.scatteringAngle * degrees);
+    const auto projectile = ion(measurement.beam.particle);
+    const auto cutoff = settings_.transport.cutoffKeV;
+    std::map<std::string, std::set<int>> elements;
+    for (const auto &layer : experiment.sample.layers)
+        for (const auto &species : layer.species)
+            if (species.concentration > 0.)
+                for (const auto &isotope : ibeamcore::resolved_isotopes(species))
+                    if (isotope.fraction > 0.)
+                        elements[species.element].insert(isotope.massNumber);
+
+    std::vector<SurfaceEdge> edges;
+    const auto detectorEnergy = [&](Ion moving, double energy) {
+        if (foil != experiment.sample.foils.end()) {
+            const double projection = std::cos(foil->incidenceAngle * degrees);
+            for (const auto &layer : foil->layers)
+                energy = transport(*this, settings_, moving, layer, energy, layer.thickness / projection,
+                                   nullptr, 0, 0., nullptr, false);
+        }
+        return energy;
+    };
+    for (const auto &[symbol, isotopes] : elements) {
+        double elasticEdge = 0.;
+        for (const auto mass : isotopes) {
+            const auto target = ion(symbol, mass);
+            if (settings_.crossSection.includeElastic) {
+                const auto solutions = two_body({projectile, target, projectile, target}, detected, incident, cosine);
+                for (unsigned branch = 0; branch < solutions.size; ++branch)
+                    elasticEdge = std::max(elasticEdge, detectorEnergy(
+                        detected == DetectedProduct::first ? projectile : target, solutions.values[branch].energyKeV));
+            }
+            if (!provider)
+                continue;
+            std::vector<ReactionChannel> channels;
+            provider->append_reactions(projectile, target, detected, cosine, channels);
+            for (const auto &channel : channels) {
+                if (channel.elastic())
+                    continue;
+                const auto solutions = two_body(channel, detected, incident, cosine);
+                for (unsigned branch = 0; branch < solutions.size; ++branch) {
+                    const auto &solution = solutions.values[branch];
+                    const CrossSectionQuery query{channel, detected, incident, cosine, solution, solutions.size,
+                                                  settings_.crossSection.rutherfordScreening};
+                    if (!(provider->mb_per_sr(query) > 0.))
+                        continue;
+                    const double energy = detectorEnergy(
+                        detected == DetectedProduct::first ? channel.first : channel.second, solution.energyKeV);
+                    if (energy > cutoff)
+                        edges.push_back({symbol + "-NRA", energy});
+                }
+            }
+        }
+        if (elasticEdge > cutoff)
+            edges.push_back({symbol + (detected == DetectedProduct::first ? "-RBS" : "-ERDA"), elasticEdge});
+    }
+    return edges;
 }
 
 IBeamEngine::IBeamEngine(CalculationSettings settings, std::size_t workers,

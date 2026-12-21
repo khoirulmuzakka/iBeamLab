@@ -362,6 +362,7 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     settings.straggling.distribution = choice(straggling, "distribution", StragglingDistribution::gaussian,
         {{"gaussian", StragglingDistribution::gaussian},
          {"asymmetric_gaussian", StragglingDistribution::asymmetric_gaussian}});
+    settings.straggling.geometrical = straggling["geometrical"].value<bool>();
     const auto &scattering = section({"calculation", "scattering"});
     settings.scattering.smallAngleModel = choice(scattering, "multiple_scattering_small_angle_model",
         SmallAngleScatteringModel::none, {{"None", SmallAngleScatteringModel::none},
@@ -389,6 +390,22 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
         {"channel_lower_edges", CalibrationConvention::channel_lower_edges}});
     if (auto entries = selections(*this,m,settings.crossSection.includeElastic,detector.detected); !entries.empty())
         settings.crossSection.provider = std::make_shared<R33CrossSection>(entries);
+    const auto &aperture = section({"setup", "geometry", "acceptance"});
+    const auto shape = [&](const char *key) {
+        return choice(aperture, key, ApertureShape::circular,
+                      {{"circular", ApertureShape::circular}, {"rectangular", ApertureShape::rectangular}});
+    };
+    auto &acceptance = detector.acceptance;
+    acceptance.beamShape = shape("beam_shape");
+    acceptance.apertureShape = shape("aperture_shape");
+    acceptance.position = choice(aperture, "position", DetectorPosition::ibm,
+        {{"ibm", DetectorPosition::ibm}, {"cornell", DetectorPosition::cornell},
+         {"general", DetectorPosition::general}});
+    acceptance.beamWidthMm = read(aperture, "beam_width_mm", 0.);
+    acceptance.beamHeightMm = read(aperture, "beam_height_mm", 0.);
+    acceptance.apertureWidthMm = read(aperture, "aperture_width_mm", 0.);
+    acceptance.apertureHeightMm = read(aperture, "aperture_height_mm", 0.);
+    acceptance.distanceMm = read(aperture, "distance_mm", 30.);
     settings.measurements.push_back(std::move(detector));
     if (electronic=="srim")
         settings.stopping.electronic=srim_stopping_power(

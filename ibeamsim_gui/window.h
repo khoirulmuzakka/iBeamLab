@@ -10,6 +10,7 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <stop_token>
 
 class QCheckBox;
 class QDoubleSpinBox;
@@ -64,7 +65,7 @@ private:
     void storeFittingSettings();
     void startFit();
     QString simulationFitScore() const;
-    void stopFit();
+    void stopCalculation();
     void setFitElementalCapture(bool enabled);
     void updateFit();
     bool smokeFit(const fs::path &destination);
@@ -72,6 +73,7 @@ private:
     void refreshDepthProfile(const std::vector<ibeamcore::Layer> &);
     void refreshCatalog();
     void refreshPlot();
+    void refreshSurfaceEdges();
     void changed(QString status = {});
     void open();
     void openProject(const QString &path);
@@ -88,6 +90,8 @@ private:
     void crossSectionsChanged();
     void editLayer(int mode);
     void editFoil();
+    void editDetectorGeometry();
+    void refreshGeometricalStraggling();
     void simulate();
     void readMeasured();
     void importMeasured(const QString &path);
@@ -108,7 +112,16 @@ private:
     std::shared_ptr<std::atomic_bool> stopScan_;
     QFutureWatcher<Catalog> catalogJob_;
     struct Simulation { ibeamcore::simulation::Result result; QString error; };
+    std::optional<std::stop_source> simulationStop_;
     QFutureWatcher<Simulation> simulationJob_;
+    struct EdgeResult {
+        unsigned request;
+        std::vector<ibeamsim::SurfaceEdge> edges;
+        QString error;
+    };
+    QFutureWatcher<EdgeResult> edgeJob_;
+    unsigned edgeRequest_ = 0;
+    bool edgeInFlight_ = false;
     struct FitState;
     std::shared_ptr<FitState> fitState_;
     QFuture<void> fitJob_;
@@ -141,14 +154,17 @@ private:
     QLineEdit *search_ = nullptr;
     QDoubleSpinBox *angle_ = nullptr, *tolerance_ = nullptr;
     QCheckBox *elements_ = nullptr;
+    QCheckBox *elementEdges_ = nullptr;
+    QCheckBox *geometricalStraggling_ = nullptr;
     QCheckBox *autoIsotropy_ = nullptr;
     QMenu *elementMenu_ = nullptr;
     QMenu *recentFilesMenu_ = nullptr;
     QPushButton *diagnostics_ = nullptr;
     QPushButton *plotWarnings_ = nullptr;
     QStringList simulationWarnings_;
+    QAction *sampleViewAction_ = nullptr;
     QAction *simulateAction_ = nullptr;
-    QAction *startFitAction_ = nullptr, *stopFitAction_ = nullptr;
+    QAction *startFitAction_ = nullptr, *stopCalculationAction_ = nullptr;
     QAction *uncertaintyAction_ = nullptr;
     QPushButton *uncertaintyReportButton_ = nullptr;
     QTimer *uncertaintyTimer_ = nullptr;
