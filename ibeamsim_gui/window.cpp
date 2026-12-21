@@ -449,7 +449,16 @@ public:
             new CompositionItem(table,qtext(species.element),QString::number(species.concentration,'g',17),
                                 species.isotopes);
         form->addRow(table);
-        const auto editComposition=[this](QTreeWidgetItem *row,int column) {
+        const auto existingElements=[table](const QTreeWidgetItem *except) {
+            QStringList result;
+            for (int i=0;i<table->topLevelItemCount();++i) {
+                const auto *item=table->topLevelItem(i);
+                if (item!=except)
+                    result.append(item->text(0));
+            }
+            return result;
+        };
+        const auto editComposition=[this,existingElements](QTreeWidgetItem *row,int column) {
             auto &item=*static_cast<CompositionItem *>(row);
             if (column==2) {
                 editIsotopes(this,item);
@@ -458,20 +467,27 @@ public:
             if (column!=0)
                 return;
             const auto previous=item.text(0);
-            const auto element=chooseElement(this,previous);
+            const auto element=chooseElement(this,previous,existingElements(row));
             if (!element.isEmpty() && element!=previous) {
                 item.setText(0,element);
                 item.setIsotopes(defaultIsotopes(element));
             }
         };
-        connect(table,&QTreeWidget::itemClicked,this,editComposition);
+        connect(table,&QTreeWidget::itemClicked,this,[=](QTreeWidgetItem *row,int column) {
+            if (column==2)
+                editComposition(row,column);
+        });
+        connect(table,&QTreeWidget::itemDoubleClicked,this,[=](QTreeWidgetItem *row,int column) {
+            if (column==0)
+                editComposition(row,column);
+        });
         auto *chooseWithKeyboard=new QShortcut(QKeySequence(Qt::Key_Space),table);
         chooseWithKeyboard->setContext(Qt::WidgetShortcut);
         connect(chooseWithKeyboard,&QShortcut::activated,this,[=] {
             if (auto *item=table->currentItem())
                 editComposition(item,table->currentColumn());
         });
-        auto *hint = new QLabel("Click an element or isotope entry to edit it. Double-click to edit atomic fractions.");
+        auto *hint = new QLabel("Double-click an element or atomic fraction to edit it. Click an isotope entry to edit it.");
         hint->setWordWrap(true);
         form->addRow(hint);
         auto *tools = new QHBoxLayout;
@@ -479,7 +495,7 @@ public:
         auto *remove = button(tools,"Remove element");
         form->addRow(tools);
         connect(add,&QPushButton::clicked,this,[=,this] {
-            const auto element=chooseElement(this);
+            const auto element=chooseElement(this,{},existingElements(nullptr));
             if (element.isEmpty())
                 return;
             auto *item=new CompositionItem(table,element,"0",defaultIsotopes(element));
@@ -535,6 +551,8 @@ public:
                 ibeamcore::Layer candidate{thickness->value(),roughness->value(),porosity->value(),pore->value(),{}};
                 for (int i=0;i<table->topLevelItemCount();++i) {
                     const auto *item = static_cast<const CompositionItem *>(table->topLevelItem(i));
+                    if (existingElements(item).contains(item->text(0),Qt::CaseInsensitive))
+                        throw std::invalid_argument("Each element can appear only once per layer.");
                     bool ok = false;
                     ibeamcore::Species species{item->text(0).toStdString(),item->text(1).toDouble(&ok),item->isotopes};
                     if (!ok)
@@ -1625,13 +1643,16 @@ QWidget *Window::buildCatalog() {
     screen->setCurrentText(qtext(cross["rutherford_screening"].value_or(std::string("none"))));
     auto *elastic = new QCheckBox("Include elastic");
     elastic->setChecked(cross["include_elastic"].value_or(true));
-    auto *form = new QFormLayout;
-    form->addRow("Rutherford screening",screen);
-    form->addRow(elastic);
-    layout->addLayout(form);
-    const auto updateScreening=[form,screen](bool enabled) {
+    auto *elasticControls = new QHBoxLayout;
+    auto *screenLabel = new QLabel("Rutherford screening");
+    screenLabel->setBuddy(screen);
+    elasticControls->addWidget(elastic);
+    elasticControls->addSpacing(12);
+    elasticControls->addWidget(screenLabel);
+    elasticControls->addWidget(screen);
+    const auto updateScreening=[screenLabel,screen](bool enabled) {
         screen->setEnabled(enabled);
-        form->labelForField(screen)->setEnabled(enabled);
+        screenLabel->setEnabled(enabled);
     };
     connect(elastic,&QCheckBox::toggled,screen,updateScreening);
     updateScreening(elastic->isChecked());
@@ -1664,6 +1685,9 @@ QWidget *Window::buildCatalog() {
     filters->addWidget(angle_);
     filters->addWidget(new QLabel("Tolerance (°)"));
     filters->addWidget(tolerance_);
+    filters->addSpacing(10);
+    filters->addLayout(elasticControls);
+    filters->addSpacing(10);
     filters->addWidget(search_,1);
     auto *split=new GripSplitter(Qt::Horizontal);
     split->setChildrenCollapsible(false);
@@ -1794,6 +1818,10 @@ QWidget *Window::buildCatalog() {
     saveSelections->setObjectName("saveCrossSectionSettings");
     saveSelections->setToolTip("Apply the cross-section settings to the open project");
     connect(saveSelections,&QPushButton::clicked,catalogDialog_,&QDialog::accept);
+    for (auto *action : catalogDialog_->findChildren<QPushButton *>()) {
+        action->setAutoDefault(false);
+        action->setDefault(false);
+    }
     connect(manage,&QPushButton::clicked,catalogDialog_,[this,screen,elastic,updateScreening] {
         auto &committed=project_.section({"calculation","cross_section"});
         catalogDraft_.emplace();
@@ -3404,7 +3432,7 @@ bool Window::smokeTest() {
                     dialog->reject();
             }
         });
-        composition->itemClicked(composition->topLevelItem(0),0);
+        composition->itemDoubleClicked(composition->topLevelItem(0),0);
         QTimer::singleShot(0,&layer,[&] {
             if (auto *dialog=qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
                 auto *table=dialog->findChild<QTableWidget *>("isotopeAbundances");

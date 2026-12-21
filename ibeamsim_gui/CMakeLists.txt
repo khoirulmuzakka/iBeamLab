@@ -59,3 +59,13 @@ add_custom_target(ibeamsim_documentation
     VERBATIM)
 add_dependencies(ibeamsim_app ibeamsim_documentation)
 
+get_target_property(stopping_sources ibeamsim IBEAMSIM_STOPPING_SOURCES)
+if(stopping_sources)
+    add_custom_target(ibeamsim_stopping_data
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:ibeamsim_app>/physics_data/stopping"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${stopping_sources}
+                "$<TARGET_FILE_DIR:ibeamsim_app>/physics_data/stopping"
+        VERBATIM)
+    add_dependencies(ibeamsim_app ibeamsim_stopping_data)
+endif()
+

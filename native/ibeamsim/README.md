@@ -40,8 +40,8 @@ standalone build with `-DIBEAMSIM_BUILD_BENCHMARK=ON` and run the benchmark
 from the repository root.
 
 ```sh
-ibeamsim_batch_benchmark physics_data/stopping bohr adaptive 10 120 adaptive-counts.bin
-ibeamsim_batch_benchmark physics_data/stopping bohr fixed 10 120 fixed-counts.bin
+ibeamsim_batch_benchmark builtin bohr adaptive 10 120 adaptive-counts.bin
+ibeamsim_batch_benchmark builtin bohr fixed 10 120 fixed-counts.bin
 ```
 
 The benchmark accepts `none`, `bohr`, `chu`, and `chu_yang`. It reports
@@ -297,11 +297,13 @@ additional support.
 Set `CalculationSettings.straggling.model` to `bohr`, `chu`, or
 `chu_yang` to propagate Gaussian electronic energy-loss variance through
 the incident path, outgoing path, and foil. These models require an
-electronic stopping provider. Chu and Chu–Yang load correction data from
-`physics_data/stopping` one directory above the loaded library's folder.
-For example, with `bin/ibeamlab.dll`, the tables are in the sibling
-`physics_data/stopping` directory. CMake stages the tables when the source
-data is available.
+electronic stopping provider. Built-in stopping and straggling load
+`physics_data/stopping` next to the executable or shared library that contains
+the engine. For example, with `bin/ibeamlab.dll`, ship the tables in
+`bin/physics_data/stopping`. For static linking, copy that directory next to
+the consuming executable. CMake stages the built-in tables when the source
+data is available. The SRIM provider generates stopping tables from the
+external SRIM installation.
 The Chu–Yang parameterization is for solid targets. Ions heavier than helium
 require a Fermi velocity entry for each contributing target element.
 The [SIMNRA comparison script](../../tools/simnra/ibeamsim_simnra.py) takes an XNRA

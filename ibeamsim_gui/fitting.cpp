@@ -387,6 +387,31 @@ QWidget *Window::buildFitting() {
     fitParameters_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     fitParameters_->setColumnWidth(0,120);
     fitParameters_->setColumnWidth(1,43);
+    fitParameters_->horizontalHeaderItem(1)->setToolTip("Click to select all adjustable parameters or clear them when all are selected.");
+    auto *parameterHeader=fitParameters_->horizontalHeader();
+    parameterHeader->setSectionsClickable(true);
+    connect(parameterHeader,&QHeaderView::sectionClicked,this,[this,store](int column) {
+        if (column!=1 || fitState_ || uncertaintyState_)
+            return;
+        std::vector<QTableWidgetItem *> adjustable;
+        for (int row=0; row<fitParameters_->rowCount(); ++row) {
+            auto *item=fitParameters_->item(row,1);
+            if (item && item->flags().testFlag(Qt::ItemIsEnabled) &&
+                item->flags().testFlag(Qt::ItemIsUserCheckable))
+                adjustable.push_back(item);
+        }
+        if (adjustable.empty())
+            return;
+        const bool allChecked=std::all_of(adjustable.begin(),adjustable.end(),
+            [](const auto *item) { return item->checkState()==Qt::Checked; });
+        {
+            const QSignalBlocker block(fitParameters_);
+            for (auto *item : adjustable)
+                item->setCheckState(allChecked ? Qt::Unchecked : Qt::Checked);
+        }
+        updateFreeParameterCount();
+        store();
+    });
     for (const int column:{valueColumn,lowColumn,highColumn})
         fitParameters_->setColumnWidth(column,65);
     fitParameters_->horizontalHeaderItem(valueColumn)->setToolTip(

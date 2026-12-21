@@ -150,7 +150,9 @@ events.out.tfevents.*
 /simnra_8.0.pdf
 
 # Local stopping-power and cross-section data
-/physics_data/
+!/physics_data/
+/physics_data/*
+!/physics_data/stopping/
 
 examples/datasets*
 /examples/DataGeneration/datasets/

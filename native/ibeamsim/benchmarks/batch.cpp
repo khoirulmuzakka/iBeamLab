@@ -81,7 +81,7 @@ std::vector<ibeamcore::Experiment> population(std::size_t count, std::string_vie
 int main(int argc, char **argv) {
     try {
         if (argc < 7 || argc > 12)
-            throw std::invalid_argument("usage: ibeamsim_batch_benchmark STOPPING_DIR none|bohr|chu|chu_yang "
+            throw std::invalid_argument("usage: ibeamsim_batch_benchmark builtin|SRIM2003_TABLE_DIR none|bohr|chu|chu_yang "
                                         "adaptive|fixed WORKERS CANDIDATES COUNTS_FILE "
                                         "[PARALLEL_BATCHES] [CHANNELS] [STEP_KEV] "
                                         "[nmc|thin|substrate|repeated] [REPEATS]");
@@ -96,7 +96,10 @@ int main(int argc, char **argv) {
         auto inputs = population(count, workload);
         CalculationSettings settings;
         settings.channels = argc >= 9 ? std::stoul(argv[8]) : 0;
-        settings.stopping.electronic = std::make_shared<ElementalStoppingPower>(load_stopping(argv[1]), "SRIM2003");
+        if (std::string_view(argv[1]) == "builtin")
+            settings.stopping.electronic = published_stopping_power(PublishedStoppingModel::ziegler_biersack);
+        else
+            settings.stopping.electronic = std::make_shared<ElementalStoppingPower>(load_stopping(argv[1]), "SRIM2003");
         const std::string_view straggling = argv[2];
         if (straggling == "bohr")
             settings.straggling.model = StragglingModel::bohr;

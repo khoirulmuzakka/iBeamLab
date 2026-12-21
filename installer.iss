@@ -9,7 +9,7 @@
   #define GuiBuildDir SourcePath + "build\ibeamsim-gui"
 #endif
 #define BinDir AddBackslash(GuiBuildDir) + "Release\"
-#define StoppingDir AddBackslash(GuiBuildDir) + "physics_data\stopping\"
+#define StoppingDir BinDir + "physics_data\stopping\"
 #define DocumentationPdf SourcePath + "docs\ibeamsim\ibeamsim_docs.pdf"
 
 #if !FileExists(BinDir + AppExe) || !FileExists(BinDir + "template.isim")
@@ -59,8 +59,8 @@ Source: "{#BinDir}*.dll"; DestDir: "{app}\bin"; Excludes: "Qt6*d.dll"; Flags: ig
 Source: "{#BinDir}translations\*.qm"; DestDir: "{app}\bin\translations"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "{#BinDir}template.isim"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "{#DocumentationPdf}"; DestDir: "{app}\bin"; Flags: ignoreversion
-Source: "{#StoppingDir}*.dat"; DestDir: "{app}\physics_data\stopping"; Flags: ignoreversion
-Source: "{#StoppingDir}SCOEF.95?"; DestDir: "{app}\physics_data\stopping"; Flags: ignoreversion
+Source: "{#StoppingDir}*.dat"; DestDir: "{app}\bin\physics_data\stopping"; Flags: ignoreversion
+Source: "{#StoppingDir}SCOEF.95?"; DestDir: "{app}\bin\physics_data\stopping"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "licenses\Minion.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 

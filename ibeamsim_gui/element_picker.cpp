@@ -50,7 +50,7 @@ int preferredMass(const std::string &symbol) {
     return ibeamcore::isotope_data(symbol).front().massNumber;
 }
 
-QString pick(QWidget *parent, const QString &current, bool projectile) {
+QString pick(QWidget *parent, const QString &current, bool projectile, const QStringList &excluded = {}) {
     QDialog dialog(parent);
     dialog.setWindowTitle(projectile ? "Select a projectile" : "Select an element");
     auto *layout=new QVBoxLayout(&dialog);
@@ -132,7 +132,7 @@ QString pick(QWidget *parent, const QString &current, bool projectile) {
             element->setFixedSize(width,34);
             element->setAutoDefault(false);
             element->setCheckable(true);
-            element->setEnabled(z>0);
+            element->setEnabled(z>0 && !excluded.contains(symbol,Qt::CaseInsensitive));
             element->setToolTip(z>0 ? QString("%1 · Atomic number %2").arg(symbol).arg(z)
                                     : "Isotope data unavailable in iBeamSim");
             group->addButton(element);
@@ -155,6 +155,8 @@ QString pick(QWidget *parent, const QString &current, bool projectile) {
 }
 }
 
-QString chooseElement(QWidget *parent,const QString &current) { return pick(parent,current,false); }
+QString chooseElement(QWidget *parent,const QString &current,const QStringList &excluded) {
+    return pick(parent,current,false,excluded);
+}
 QString chooseProjectile(QWidget *parent,const QString &current) { return pick(parent,current,true); }
 }

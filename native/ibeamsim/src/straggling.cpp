@@ -21,6 +21,7 @@
 namespace ibeamsim {
 std::filesystem::path detail::internal_stopping_directory() {
     static int moduleAnchor;
+    std::filesystem::path modulePath;
 #ifdef _WIN32
     HMODULE module = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -30,20 +31,22 @@ std::filesystem::path detail::internal_stopping_directory() {
         if (length == 0 || length == name.size())
             throw std::runtime_error("cannot resolve the iBeamSim library path");
         name.resize(length);
-        const auto installed = std::filesystem::path(name).parent_path().parent_path() / "physics_data" / "stopping";
-        if (module != GetModuleHandleW(nullptr) || std::filesystem::is_directory(installed))
-            return installed;
+        modulePath = name;
     }
 #else
     Dl_info module{};
-    if (dladdr(&moduleAnchor, &module) && module.dli_fname) {
-        const std::filesystem::path library(module.dli_fname);
-        const auto name = library.filename().string();
-        if (name.ends_with(".so") || name.find(".so.") != std::string::npos || name.ends_with(".dylib"))
-            return std::filesystem::absolute(library).parent_path().parent_path() / "physics_data" / "stopping";
-    }
+    if (dladdr(&moduleAnchor, &module) && module.dli_fname)
+        modulePath = std::filesystem::absolute(module.dli_fname);
 #endif
-    // A standalone static archive has no loaded library path at runtime.
+    if (!modulePath.empty()) {
+        const auto directory = modulePath.parent_path();
+        const auto adjacent = directory / "physics_data" / "stopping";
+        if (std::filesystem::is_directory(adjacent))
+            return adjacent;
+        const auto parent = directory.parent_path() / "physics_data" / "stopping";
+        if (std::filesystem::is_directory(parent))
+            return parent;
+    }
     return std::filesystem::path(IBEAMSIM_BUILD_PHYSICS_DATA) / "stopping";
 }
 

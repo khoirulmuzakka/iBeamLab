@@ -4,7 +4,7 @@ pushd "%~dp0" || exit /b 1
 
 set "IBEAMSIM_BUILD=%CD%\build\ibeamsim-gui"
 set "IBEAMSIM_BUNDLE=%IBEAMSIM_BUILD%\Release"
-set "IBEAMSIM_STOPPING=%IBEAMSIM_BUILD%\physics_data\stopping"
+set "IBEAMSIM_STOPPING=%IBEAMSIM_BUNDLE%\physics_data\stopping"
 set "IBEAMSIM_MINION=%CD%\.dependencies\minion\2.0.1\Release"
 
 powershell -NoProfile -Command "$app = Join-Path $env:IBEAMSIM_BUNDLE 'iBeamSim.exe'; if (Get-Process -Name iBeamSim -ErrorAction SilentlyContinue | Where-Object Path -eq $app) { exit 1 }"
