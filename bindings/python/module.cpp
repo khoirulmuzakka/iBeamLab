@@ -886,7 +886,10 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::DetectorResponseSettings, evaluation);
     py::class_<ibeamsim::PileupSettings>(m, "PileupSettings")
         .def(py::init<>())
-        FIELD(ibeamsim::PileupSettings, resolvingTimeS);
+        FIELD(ibeamsim::PileupSettings, resolvingTimeS)
+        FIELD(ibeamsim::PileupSettings, pulseRiseTimeS)
+        FIELD(ibeamsim::PileupSettings, rejectOverlaps)
+        FIELD(ibeamsim::PileupSettings, applyLiveTimeCorrection);
     py::class_<ibeamsim::CrossSectionSettings>(m, "CrossSectionSettings")
         .def(py::init<>())
         FIELD(ibeamsim::CrossSectionSettings, rutherfordScreening)

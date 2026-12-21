@@ -1,5 +1,6 @@
 #pragma once
 #include <complex>
+#include <optional>
 #include <ibeamcore/spectrum.h>
 namespace ibeamcore::processing {
 /** @brief Reusable FFT and convolution storage; exclusively owned during each call.
@@ -9,6 +10,19 @@ struct PileupWorkspace {
     std::vector<std::complex<double>> fft;
     ibeamcore::Counts convolution;
 };
+struct ParabolicPileupWorkspace {
+    Counts root, scaled, loss, complete;
+};
+/** @brief Integrate SIMNRA's parabolic pulse-pair model on one-based ADC bins.
+ * The output has 2*N bins and must be disjoint from the input. If supplied,
+ * the rejector time excludes bins whose arrival interval ends after that time.
+ * The live fraction is applied once, after pair gains and losses. Supply equal
+ * real and live times to bypass this correction. Each call needs exclusive
+ * access to its scratch workspace.
+ */
+IBEAMLAB_API void apply_parabolic_pileup(std::span<const double> input, std::span<double> output,
+    double realTime, double liveTime, double riseTime, std::optional<double> rejectorTime,
+    ParabolicPileupWorkspace &workspace);
 // Pair-sum model on channel indices, not absolute energy; full support is 2*N-1.
 // a=tau/T*exp(-tau*sum(x)/T), y=(L/T)*[(1-2*a*sum(x))*x+a*(x*x)].
 // Requires 0<L<=T and finite tau*sum(x)/T. No clipping. The coefficient

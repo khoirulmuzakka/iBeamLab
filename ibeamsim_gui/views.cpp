@@ -3,6 +3,7 @@
 #include <QContextMenuEvent>
 #include <QHelpEvent>
 #include <QMenu>
+#include <QSettings>
 #include <QPainter>
 #include <QPainterPath>
 #include <QRubberBand>
@@ -127,6 +128,7 @@ void StackView::contextMenuEvent(QContextMenuEvent *event) {
     event->accept();
 }
 SpectrumView::SpectrumView(QWidget *parent) : QWidget(parent) {
+    isotopeEdges_=QSettings("iBeamLab","iBeamSim").value("view/isotopeEdges",false).toBool();
     setMinimumHeight(285);
     setAccessibleName("Spectrum plot");
     setToolTip("Scroll to zoom. Drag a rectangle to zoom both axes. Middle-drag to pan. Double-click to reset.");
@@ -386,6 +388,8 @@ void SpectrumView::paintEvent(QPaintEvent *) {
         std::array<double,4> rowEnd;
         rowEnd.fill(plot.left());
         for (const auto &marker:surfaceEdges_) {
+            if (!isotopeEdges_ && !marker.showForElement)
+                continue;
             double coordinate=marker.energyKeV;
             if (!energy_) {
                 const double change=marker.energyKeV-offset;
@@ -407,7 +411,14 @@ void SpectrumView::paintEvent(QPaintEvent *) {
             const double px=plot.left()+(coordinate-xmin)/(xmax-xmin)*plot.width();
             painter.setPen(QPen(lineColor,1.,Qt::DashLine));
             painter.drawLine(QPointF(px,plot.top()),QPointF(px,plot.bottom()));
-            const auto label=QString::fromStdString(marker.label);
+            auto label=QString::fromStdString(marker.label);
+            if (isotopeEdges_ && marker.massNumber>0) {
+                const auto digits=QStringLiteral("\u2070\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079");
+                QString mass;
+                for (const auto digit:QString::number(marker.massNumber))
+                    mass+=digits[digit.digitValue()];
+                label.prepend(mass);
+            }
             const double width=painter.fontMetrics().horizontalAdvance(label)+6.;
             if (width>=plot.width())
                 continue;
@@ -634,6 +645,16 @@ void SpectrumView::contextMenuEvent(QContextMenuEvent *event) {
     logX->setCheckable(true);
     logX->setChecked(logX_);
     menu.addAction("Reset zoom",this,&SpectrumView::reset);
+    if (!profile_) {
+        auto *isotopes=menu.addAction("Isotope edge labels");
+        isotopes->setCheckable(true);
+        isotopes->setChecked(isotopeEdges_);
+        connect(isotopes,&QAction::toggled,this,[this](bool show) {
+            isotopeEdges_=show;
+            QSettings("iBeamLab","iBeamSim").setValue("view/isotopeEdges",show);
+            update();
+        });
+    }
     if (showSchematic)
         menu.addAction("Show schematic",this,[this]{showSchematic();});
     menu.exec(event->globalPos());

@@ -190,8 +190,12 @@ Omitted transport keys inherit the native defaults.
   The lookup integrates interval tails out to five standard deviations.
   Broad responses on a linear calibration interpolate alternate channel
   edges. Very narrow intervals use analytic convolution.
-- Pileup supports `none` and `pair_sum`. The latter requires a resolving
-  time in seconds.
+- Pileup supports `none`, `pair_sum`, and `accurate`. Accurate mode
+  implements the parabolic pulse model in SIMNRA §4.13.2. It uses
+  `pulse_rise_time_s`, `reject_overlaps`, `resolving_time_s` for the
+  optional rejector, and `live_time_correction`. It assumes ADC pulse
+  heights are proportional to one-based channel numbers.
+  Pair-sum mode uses `resolving_time_s` for its convolution coefficient.
 - R33 filenames are resolved under `cross_section.r33_folder`. Select
   `none`, `lecuyer`, `andersen`, or `universal` for Rutherford screening.
   Screening applies to analytic Rutherford yields, including R33 fallback

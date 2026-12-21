@@ -57,6 +57,7 @@ private:
     std::pair<ibeamfit::Problem,ibeamcore::Experiment> makeFitProblem(bool atCurrentValues) const;
     ibeamfit::Options makeOptimizerOptions(const std::string &algorithm) const;
     void refreshFitParameters();
+    void setFitParametersReadOnly(bool readOnly);
     void updateFitSetupValue(std::string_view key,double value);
     bool syncFitLayers(bool rescale = false);
     void clearLayerFitValues(int layer = -1);

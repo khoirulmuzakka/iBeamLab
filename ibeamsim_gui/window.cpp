@@ -709,7 +709,7 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         }
         plot_->setSurfaceEdges(std::move(result.edges));
         elementEdges_->setToolTip(result.error.isEmpty()
-            ? "Nominal RBS and selected reaction energies for elements placed at the sample surface."
+            ? "Nominal surface energies. Right-click the plot to show isotope edge labels."
             : result.error);
     });
     connect(&simulationJob_,&QFutureWatcher<Simulation>::finished,this,[this] {
@@ -1078,27 +1078,49 @@ QWidget *Window::buildSettings(bool calculation) {
         field(scattering,"Small-angle model",{"calculation","scattering"},"multiple_scattering_small_angle_model","None",{"None","Amsel","Szilagyi"});
         auto *response=group("Detector response and pileup","response");
         field(response,"Response",{"calculation","detector_response"},"evaluation","lookup",{"lookup","analytic"});
-        auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","none",{"none","pair_sum"}));
+        auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","none",
+                                                   {"none","pair_sum","accurate"}));
+        pileup->setToolTip(tr("Accurate pileup assumes ADC pulse heights are proportional to one-based channel numbers."));
         auto *resolvingTime=field(response,"Resolving time (s)",{"calculation","pileup"},"resolving_time_s",
                                   number(defaultResolvingTimeS));
-        const auto updateResolvingTime=[=](const QString &value) {
-            setFieldEnabled(response,resolvingTime,value=="pair_sum");
+        auto *riseTime=field(response,"Pulse rise time (s)",{"calculation","pileup"},"pulse_rise_time_s","1e-6");
+        auto &pileupData=project_.section({"calculation","pileup"});
+        const auto option=[&](const QString &label,const char *key) {
+            auto *check=new QCheckBox;
+            check->setChecked(pileupData[key].value_or(true));
+            response->addRow(label,check);
+            connect(check,&QCheckBox::toggled,this,[this,key](bool enabled) {
+                project_.section({"calculation","pileup"}).insert_or_assign(key,enabled);
+                changed();
+            });
+            return check;
         };
-        connect(pileup,&QComboBox::currentTextChanged,page,updateResolvingTime);
-        updateResolvingTime(pileup->currentText());
+        auto *rejector=option("Pileup rejector","reject_overlaps");
+        auto *liveCorrection=option("Live-time correction","live_time_correction");
+        const auto updatePileup=[=] {
+            const auto value=pileup->currentText();
+            const bool accurate=value=="accurate";
+            setFieldEnabled(response,resolvingTime,value=="pair_sum" || (accurate && rejector->isChecked()));
+            setFieldEnabled(response,riseTime,accurate);
+            setFieldEnabled(response,rejector,accurate);
+            setFieldEnabled(response,liveCorrection,accurate);
+        };
+        connect(pileup,&QComboBox::currentTextChanged,page,updatePileup);
+        connect(rejector,&QCheckBox::toggled,page,updatePileup);
+        updatePileup();
     }
     layout->addStretch();
     return scroll;
 }
 
 void Window::lockAnalysisEditors(bool locked) {
+    setFitParametersReadOnly(locked);
     if (!locked) {
         for (const auto &editor : analysisLockedEditors_)
             if (editor)
                 editor->setEnabled(true);
         analysisLockedEditors_.clear();
-        for (auto *table : {fitRegions_, fitParameters_})
-            table->setFocusPolicy(Qt::StrongFocus);
+        fitRegions_->setFocusPolicy(Qt::StrongFocus);
         for (auto *button : layerEditButtons_)
             button->setEnabled(true);
         return;
@@ -1113,6 +1135,8 @@ void Window::lockAnalysisEditors(bool locked) {
         if (editor->window() != this)
             continue;
         if (auto *table = qobject_cast<QTableWidget *>(editor)) {
+            if (table==fitParameters_)
+                continue;
             // Keep the table's headers and scroll bars available.
             disable(table->viewport());
             table->clearFocus();
@@ -1482,7 +1506,7 @@ QWidget *Window::buildPlot() {
     elements_ = new QCheckBox("Elemental spectra");
     options->addWidget(elements_);
     elementEdges_=new QCheckBox("Elemental Edge");
-    elementEdges_->setToolTip("Nominal RBS and selected reaction energies for elements placed at the sample surface.");
+    elementEdges_->setToolTip("Nominal surface energies. Right-click the plot to show isotope edge labels.");
     options->addWidget(elementEdges_);
     connect(elementEdges_,&QCheckBox::toggled,this,[this]{refreshSurfaceEdges();});
     auto *elementChoices = button(options,"Elements");

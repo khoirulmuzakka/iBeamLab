@@ -63,6 +63,9 @@ struct DetectorResponseSettings {
 
 struct PileupSettings {
     std::optional<double> resolvingTimeS; ///< Empty disables pair-sum pileup.
+    std::optional<double> pulseRiseTimeS; ///< Selects parabolic pulse integration when supplied.
+    bool rejectOverlaps = true; ///< Apply the resolving time as a delay limit in the parabolic model.
+    bool applyLiveTimeCorrection = true; ///< Apply the acquisition live fraction in the parabolic model.
 };
 
 enum class CrossSectionWeighting { fast, gaussian_analytic, gaussian_lookup };
@@ -132,6 +135,8 @@ private:
 struct SurfaceEdge {
     std::string label;
     double energyKeV;
+    int massNumber = 0;
+    bool showForElement = true;
 };
 
 /** @brief Predict RBS, ERDA, and tabulated two-body reaction spectra for planar samples.

@@ -57,6 +57,7 @@ private:
     const Curves *curves_ = nullptr;
     Curves profileCurves_;
     std::vector<ibeamsim::SurfaceEdge> surfaceEdges_;
+    bool isotopeEdges_ = false;
     std::vector<double> profileDepths_;
     std::vector<LayerIntervals> profileIntervals_;
     std::set<std::string> hiddenElements_;

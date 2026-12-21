@@ -42,6 +42,7 @@ using ibeamfit::LayerProperty;
 enum class BoundStyle { Thickness, Fraction, Energy, Spread, Fwhm, Offset, Linear, Quadratic, Exposure, Geometry, Porosity };
 constexpr int valueColumn=2, lowColumn=3, highColumn=4;
 constexpr int explicitValueRole=Qt::UserRole+1;
+constexpr int parameterEditFlagsRole=Qt::UserRole+2;
 
 struct FitParameter {
     std::string key;
@@ -400,6 +401,8 @@ QWidget *Window::buildFitting() {
         store();
     });
     connect(fitParameters_,&QTableWidget::itemChanged,this,[this,store](QTableWidgetItem *item) {
+        if (fitState_ || uncertaintyState_)
+            return;
         if (item->column()>=valueColumn) {
             const QSignalBlocker block(fitParameters_);
             item->setData(explicitValueRole,true);
@@ -479,6 +482,24 @@ void Window::updateFitSetupValue(std::string_view key,double value) {
         }
 }
 
+void Window::setFitParametersReadOnly(bool readOnly) {
+    if (!fitParameters_)
+        return;
+    const QSignalBlocker block(fitParameters_);
+    for (int row=0; row<fitParameters_->rowCount(); ++row)
+        for (int column=0; column<fitParameters_->columnCount(); ++column) {
+            auto *item=fitParameters_->item(row,column);
+            const auto saved=item->data(parameterEditFlagsRole);
+            if (readOnly && !saved.isValid()) {
+                item->setData(parameterEditFlagsRole,item->flags().toInt());
+                item->setFlags(item->flags() & ~(Qt::ItemIsEditable | Qt::ItemIsUserCheckable));
+            } else if (!readOnly && saved.isValid()) {
+                item->setFlags(Qt::ItemFlags::fromInt(saved.toInt()));
+                item->setData(parameterEditFlagsRole,{});
+            }
+        }
+}
+
 void Window::refreshFitParameters() {
     if (!fitParameters_)
         return;
@@ -521,6 +542,8 @@ void Window::refreshFitParameters() {
         add(lowColumn,"low",defaults.minimum);
         add(highColumn,"high",defaults.maximum);
     }
+    if (fitState_ || uncertaintyState_)
+        setFitParametersReadOnly(true);
     updateFreeParameterCount();
 }
 
@@ -1144,8 +1167,14 @@ bool Window::smokeFit(const fs::path &destination) {
         return false;
     startFit();
     if (!running_ || !settings_->isEnabled() || !layerList_->isEnabled() ||
-        fitOptimizer_->isEnabled() || fitParameters_->viewport()->isEnabled() ||
+        fitOptimizer_->isEnabled() || !fitParameters_->viewport()->isEnabled() ||
+        fitParameters_->item(0,valueColumn)->flags().testFlag(Qt::ItemIsEditable) ||
+        fitParameters_->item(0,1)->flags().testFlag(Qt::ItemIsUserCheckable) ||
         layerEditButtons_.front()->isEnabled())
+        return false;
+    refreshFitParameters();
+    if (fitParameters_->item(0,valueColumn)->flags().testFlag(Qt::ItemIsEditable) ||
+        fitParameters_->item(0,1)->flags().testFlag(Qt::ItemIsUserCheckable))
         return false;
     const int originalTab=settings_->currentIndex();
     settings_->setCurrentWidget(settings_->widget(settings_->count()-1));
@@ -1163,6 +1192,8 @@ bool Window::smokeFit(const fs::path &destination) {
     const auto fitted=project_.experiment().setup.measurements.front();
     if (running_ || std::abs(fitted.acquisition.effective_particles_sr()/exposure-1.1)>1e-3 ||
         fitted.detector.resolution!=fixedFwhm || !curves_.contains("Cu-Contribution") ||
+        !fitParameters_->item(0,valueColumn)->flags().testFlag(Qt::ItemIsEditable) ||
+        !fitParameters_->item(0,1)->flags().testFlag(Qt::ItemIsUserCheckable) ||
         !plotStatus_->text().contains("spectra/s avg") || !plotStatus_->text().contains("Elapsed"))
         return false;
     for (int i=0;i<fitParameters_->rowCount();++i)

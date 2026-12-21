@@ -130,7 +130,10 @@ evaluation = "lookup"
 [calculation.pileup]
 # With "pair_sum", the full result has 2N - 1 bins.
 model = "none"
-# resolving_time_s = 4.5e-7   # Default when pair_sum is enabled.
+# resolving_time_s = 4.5e-7   # Pair-sum time or accurate pileup rejector resolution.
+# pulse_rise_time_s = 1e-6    # Pulse rise time when model = "accurate".
+# reject_overlaps = true     # Enable the rejector in accurate mode.
+# live_time_correction = true
 
 [[sample.layers]]
 # Layer order runs from the surface toward the substrate.

@@ -310,6 +310,28 @@ Its equivalence to adding calibrated energies depends on the calibration.
 The live-time factor in this expression is applied when this optional
 postprocessing runs.
 
+The Accurate option integrates the parabolic pulse model in SIMNRA
+Section~4.13.2. For one-based pulse-height bins \(i,j\), set \(s=i+j\)
+and \(d=s-k\) for an output bin \(k\) between \(\max(i,j)\) and \(s\).
+The arrival delay at the upper end of this bin's integration interval is
+\(t_{d+1}=T_p\sqrt{s(d+1)/(ij)}\), where \(T_p\) is the pulse rise time.
+The lower end is \(t_d=T_p\sqrt{sd/(ij)}\). When the rejector is enabled,
+the bin contributes only when \(t_{d+1}\) is at or below its resolving time.
+The contribution from an ordered pair is
+\begin{equation}
+  g_{ijk} = \frac{x_i x_j}{T}\exp(-CT_p/T)(t_{d+1}-t_d).
+\end{equation}
+It adds \(g_{ijk}\) to bin \(k\) and subtracts it from each input bin
+\(i,j\). The optional live-time correction then multiplies the spectrum
+by \(L/T\). The Accurate model assumes pulse height is proportional to the
+one-based ADC bin number and returns \(2N\) bins.
+
+At a fixed \(s\), pair contributions share the factor
+\(\sqrt{d+1}-\sqrt{d}\). The implementation accumulates the pair
+coefficients by their last accepted deficit and uses a reverse cumulative
+sum to evaluate that factor once per output bin and \(s\). This reduces
+the calculation to \(O(N^2)\) time and \(O(N)\) reusable scratch storage.
+
 \section{Optimized forward calculation}
 
 \subsection{Adaptive bricks and integrated cross sections}

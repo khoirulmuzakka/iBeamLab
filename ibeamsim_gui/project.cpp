@@ -371,8 +371,14 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     settings.detectorResponse.evaluation = choice(section({"calculation", "detector_response"}),
         "evaluation", GaussianEvaluation::lookup, {{"lookup", GaussianEvaluation::lookup}, {"analytic", GaussianEvaluation::analytic}});
     const auto &pileup = section({"calculation", "pileup"});
-    if (choice(pileup, "model", false, {{"none", false}, {"pair_sum", true}}))
+    const int pileupModel = choice(pileup, "model", 0, {{"none", 0}, {"pair_sum", 1}, {"accurate", 2}});
+    if (pileupModel != 0)
         settings.pileup.resolvingTimeS = read(pileup, "resolving_time_s", defaultResolvingTimeS);
+    if (pileupModel == 2) {
+        settings.pileup.pulseRiseTimeS = read(pileup, "pulse_rise_time_s", 1e-6);
+        settings.pileup.rejectOverlaps = read(pileup, "reject_overlaps", true);
+        settings.pileup.applyLiveTimeCorrection = read(pileup, "live_time_correction", true);
+    }
     const auto &cross = section({"calculation", "cross_section"});
     settings.crossSection.rutherfordScreening = choice(cross, "rutherford_screening", RutherfordScreening::none,
         {{"none", RutherfordScreening::none}, {"lecuyer", RutherfordScreening::lecuyer},

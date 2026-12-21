@@ -285,7 +285,10 @@ _OTHER_CALCULATION_TABLES = {
                             "distribution": _choices("gaussian", "asymmetric_gaussian")}),
     "scattering": _section({_SMALL_ANGLE_MODEL_KEY: _small_angle_model, "dual": _disabled}),
     "detector_response": _section({"evaluation": _choices("lookup", "analytic")}),
-    "pileup": _section({"model": _choices("none", "pair_sum"), "resolving_time_s": _number}),
+    "pileup": _section({
+        "model": _choices("none", "pair_sum", "accurate"), "resolving_time_s": _number,
+        "pulse_rise_time_s": _positive, "reject_overlaps": _boolean, "live_time_correction": _boolean,
+    }),
     "cross_section": _section({
         "default_elastic": _choices("rutherford"), "include_elastic": _boolean, "r33_folder": _text,
         "weighting": _choices("fast", "gaussian_analytic", "gaussian_lookup"),
@@ -742,8 +745,13 @@ def _build_project(path, document, batch_workers):
             pileup.clear()
         else:
             settings.pileup.resolvingTimeS = time
+    elif pileup.get("model") == "accurate":
+        settings.pileup.resolvingTimeS = pileup.get("resolving_time_s", 4.5e-7)
+        settings.pileup.pulseRiseTimeS = pileup.get("pulse_rise_time_s", 1e-6)
+        settings.pileup.rejectOverlaps = pileup.get("reject_overlaps", True)
+        settings.pileup.applyLiveTimeCorrection = pileup.get("live_time_correction", True)
     elif "resolving_time_s" in pileup:
-        _discard("calculation.pileup.resolving_time_s", "requires the pair_sum model")
+        _discard("calculation.pileup.resolving_time_s", "requires an enabled pileup model")
         del pileup["resolving_time_s"]
     settings.measurements = [options]
 
@@ -865,6 +873,12 @@ def dump_project(project, path):
     pileup = {"model": "none"} if resolving_time is None else {
         "model": "pair_sum", "resolving_time_s": resolving_time,
     }
+    if settings.pileup.pulseRiseTimeS is not None:
+        pileup.update(
+            model="accurate", pulse_rise_time_s=settings.pileup.pulseRiseTimeS,
+            reject_overlaps=settings.pileup.rejectOverlaps and resolving_time is not None,
+            live_time_correction=settings.pileup.applyLiveTimeCorrection,
+        )
     document = _DOCUMENT({
         "format": "ibeamsim.project", "format_version": 2, "setup": setup, "sample": sample,
         "calculation": {

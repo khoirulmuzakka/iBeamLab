@@ -195,6 +195,7 @@ struct Workspace {
     StragglingModel rangeStraggling = StragglingModel::none;
     NuclearStragglingModel rangeNuclearStraggling = NuclearStragglingModel::none;
     ibeamcore::processing::PileupWorkspace pileupWork;
+    ibeamcore::processing::ParabolicPileupWorkspace parabolicPileupWork;
     reaction_moments::Lookup reactionLookup;
 };
 
@@ -406,7 +407,15 @@ void apply_measurement_pileup(const CalculationSettings &settings,
     for (const auto &option : settings.measurements)
         if (option.measurement == measurement.label && option.pileupResolvingTime)
             time = option.pileupResolvingTime;
-    if (time) {
+    if (settings.pileup.pulseRiseTimeS) {
+        work.pileup.resize(2 * counts.size());
+        const auto &acquisition = measurement.acquisition;
+        ibeamcore::processing::apply_parabolic_pileup(counts, work.pileup, acquisition.realTime,
+            settings.pileup.applyLiveTimeCorrection ? acquisition.liveTime : acquisition.realTime,
+            *settings.pileup.pulseRiseTimeS, settings.pileup.rejectOverlaps ? time : std::nullopt,
+            work.parabolicPileupWork);
+        work.pileup.swap(counts);
+    } else if (time) {
         work.pileup.resize(2 * counts.size() - 1);
         ibeamcore::processing::apply_pileup(counts, work.pileup, measurement.acquisition.realTime,
                                           measurement.acquisition.liveTime, *time, work.pileupWork);
@@ -1556,13 +1565,18 @@ std::vector<SurfaceEdge> IBeamEngine::surface_edges(const ibeamcore::Experiment 
     const double cosine = std::cos(measurement.detector.geometry.scatteringAngle * degrees);
     const auto projectile = ion(measurement.beam.particle);
     const auto cutoff = settings_.transport.cutoffKeV;
-    std::map<std::string, std::set<int>> elements;
-    for (const auto &layer : experiment.sample.layers)
+    std::map<std::string, std::map<int, double>> elements;
+    for (const auto &layer : experiment.sample.layers) {
+        if (layer.thickness <= 0.)
+            continue;
         for (const auto &species : layer.species)
-            if (species.concentration > 0.)
+            if (species.concentration > 0.) {
+                auto [element, firstLayer] = elements.try_emplace(species.element);
                 for (const auto &isotope : ibeamcore::resolved_isotopes(species))
                     if (isotope.fraction > 0.)
-                        elements[species.element].insert(isotope.massNumber);
+                        element->second.try_emplace(isotope.massNumber, firstLayer ? isotope.fraction : 0.);
+            }
+    }
 
     std::vector<SurfaceEdge> edges;
     const auto detectorEnergy = [&](Ion moving, double energy) {
@@ -1575,14 +1589,27 @@ std::vector<SurfaceEdge> IBeamEngine::surface_edges(const ibeamcore::Experiment 
         return energy;
     };
     for (const auto &[symbol, isotopes] : elements) {
-        double elasticEdge = 0.;
-        for (const auto mass : isotopes) {
+        const auto elasticLabel = symbol + (detected == DetectedProduct::first ? "-RBS" : "-ERDA");
+        double elasticFraction = -1.;
+        std::optional<std::size_t> dominant;
+        for (const auto &[mass, fraction] : isotopes) {
             const auto target = ion(symbol, mass);
             if (settings_.crossSection.includeElastic) {
                 const auto solutions = two_body({projectile, target, projectile, target}, detected, incident, cosine);
-                for (unsigned branch = 0; branch < solutions.size; ++branch)
-                    elasticEdge = std::max(elasticEdge, detectorEnergy(
-                        detected == DetectedProduct::first ? projectile : target, solutions.values[branch].energyKeV));
+                double elasticEdge = 0.;
+                for (unsigned branch = 0; branch < solutions.size; ++branch) {
+                    const double energy = detectorEnergy(detected == DetectedProduct::first ? projectile : target,
+                                                        solutions.values[branch].energyKeV);
+                    elasticEdge = std::max(elasticEdge, energy);
+                }
+                if (elasticEdge > cutoff) {
+                    if (!dominant || fraction > elasticFraction ||
+                        (fraction == elasticFraction && elasticEdge > edges[*dominant].energyKeV)) {
+                        dominant = edges.size();
+                        elasticFraction = fraction;
+                    }
+                    edges.push_back({elasticLabel, elasticEdge, mass, false});
+                }
             }
             if (!provider)
                 continue;
@@ -1601,12 +1628,12 @@ std::vector<SurfaceEdge> IBeamEngine::surface_edges(const ibeamcore::Experiment 
                     const double energy = detectorEnergy(
                         detected == DetectedProduct::first ? channel.first : channel.second, solution.energyKeV);
                     if (energy > cutoff)
-                        edges.push_back({symbol + "-NRA", energy});
+                        edges.push_back({symbol + "-NRA", energy, mass});
                 }
             }
         }
-        if (elasticEdge > cutoff)
-            edges.push_back({symbol + (detected == DetectedProduct::first ? "-RBS" : "-ERDA"), elasticEdge});
+        if (dominant)
+            edges[*dominant].showForElement = true;
     }
     return edges;
 }
@@ -1642,6 +1669,9 @@ IBeamEngine::IBeamEngine(CalculationSettings settings, std::size_t workers,
     if (settings_.pileup.resolvingTimeS &&
         (!std::isfinite(*settings_.pileup.resolvingTimeS) || *settings_.pileup.resolvingTimeS < 0))
         throw std::invalid_argument("invalid pileup resolving time");
+    if (settings_.pileup.pulseRiseTimeS &&
+        (!std::isfinite(*settings_.pileup.pulseRiseTimeS) || *settings_.pileup.pulseRiseTimeS <= 0))
+        throw std::invalid_argument("accurate pileup requires a positive pulse rise time");
     if (settings_.straggling.nuclearModel != NuclearStragglingModel::none &&
         settings_.straggling.nuclearModel != NuclearStragglingModel::bohr)
         throw std::invalid_argument("invalid nuclear straggling model");
@@ -1951,6 +1981,7 @@ std::string IBeamEngine::provenance() const {
                        ? "asymmetric_gaussian" : "gaussian") +
                   ";nuclear-straggling=" +
                   (settings_.straggling.nuclearModel == NuclearStragglingModel::bohr ? "bohr" : "none") +
+                  (settings_.pileup.pulseRiseTimeS ? ";pileup_model=accurate" : "") +
                   (settings_.pileup.resolvingTimeS ? ";pileup=" + std::to_string(*settings_.pileup.resolvingTimeS) : "") +
                   ";include-elastic=" + std::to_string(settings_.crossSection.includeElastic) +
                   ";cross-section-weighting=" + std::to_string(static_cast<int>(settings_.crossSection.weighting)) +

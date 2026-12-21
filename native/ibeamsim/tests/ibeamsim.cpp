@@ -307,6 +307,30 @@ void test_geometrical_straggling() {
             "finite acceptance broadens the edge at fixed yield and defaults off for a zero aperture");
 }
 
+void test_dominant_surface_edges() {
+    auto experiment = copper(.001);
+    auto &layer = experiment.sample.layers.front();
+    layer.species = {{"C", .5, {}}, {"O", .5, {}}};
+    const auto &measurement = experiment.setup.measurements.front();
+    const auto projectile = sim::ion(measurement.beam.particle);
+    const auto cosine = std::cos(measurement.detector.geometry.scatteringAngle * std::numbers::pi / 180.);
+    const auto edges = Simulator(sim::CalculationSettings{}).surface_edges(experiment);
+    require(edges.size() == 5 && std::count_if(edges.begin(), edges.end(), [](const auto &edge) {
+                return edge.showForElement;
+            }) == 2, "isotope markers retain one dominant marker per element");
+    for (const auto &[symbol, mass] : {std::pair{"C", 12}, std::pair{"O", 16}}) {
+        const auto isotope = sim::ion(symbol, mass);
+        const auto expected = sim::two_body({projectile, isotope, projectile, isotope},
+            sim::DetectedProduct::first, measurement.beam.energy, cosine).values[0].energyKeV;
+        const auto marker = std::find_if(edges.begin(), edges.end(), [&](const auto &edge) {
+            return edge.label == std::string(symbol) + "-RBS" && edge.showForElement;
+        });
+        require(marker != edges.end() && marker->massNumber == mass &&
+                std::abs(marker->energyKeV - expected) < 1e-10,
+                "surface markers select the dominant isotopes");
+    }
+}
+
 class ConstantTransportFixture final : public sim::StoppingPowerProvider {
 public:
     sim::StoppingPower evaluate(sim::Ion, const ibeamcore::Layer &material, double) const override {
@@ -384,6 +408,7 @@ void test_material_transport() {
 void tests() {
     test_asymmetric_straggling();
     test_geometrical_straggling();
+    test_dominant_surface_edges();
     test_gaussian_reaction();
     test_gaussian_lookup_reuse();
     {
@@ -625,6 +650,40 @@ void tests() {
     ibeamcore::processing::PileupWorkspace pileupWork;
     ibeamcore::processing::apply_pileup(counts, expectedPileup, 100, 90, 1e-6, pileupWork);
     require(piled.spectra[0].counts == expectedPileup, "inference pileup parity");
+
+    pileup.pileup.pulseRiseTimeS = 2e-6;
+    Simulator accuratePileup(pileup);
+    accuratePileup.simulate(experiment, piled);
+    require(!piled.failure && piled.spectra[0].counts.size() == 2 * counts.size(),
+            "accurate pileup uses full pulse-height support");
+    const ibeamcore::Counts pulses{0., 15., 3., 7., 6.};
+    ibeamcore::processing::ParabolicPileupWorkspace parabolicWork;
+    for (const auto rejector : {std::optional<double>{}, std::optional{0.},
+                                std::optional{.8e-6}}) {
+        constexpr double real = .001, live = .0009, rise = 1e-6;
+        auto reference = pulses;
+        reference.resize(2 * pulses.size());
+        const double probability = std::exp(-total(pulses) * rise / real) / real;
+        for (std::size_t i = 1; i <= pulses.size(); ++i)
+            for (std::size_t j = 1; j <= pulses.size(); ++j)
+                for (auto k = std::max(i, j); k <= i + j; ++k) {
+                    const double factor = rise * std::sqrt(double(i + j) / double(i * j));
+                    const double high = factor * std::sqrt(double(i + j - k + 1));
+                    if (rejector && high > *rejector)
+                        continue;
+                    const double low = factor * std::sqrt(double(i + j - k));
+                    const double gain = probability * pulses[i - 1] * pulses[j - 1] * (high - low);
+                    reference[k - 1] += gain;
+                    reference[i - 1] -= gain;
+                    reference[j - 1] -= gain;
+                }
+        ibeamcore::Counts actual(reference.size());
+        ibeamcore::processing::apply_parabolic_pileup(pulses, actual, real, live, rise,
+                                                     rejector, parabolicWork);
+        for (std::size_t k = 0; k < actual.size(); ++k)
+            require(std::abs(actual[k] - reference[k] * live / real) < 1e-12,
+                    "parabolic pileup agrees with direct ordered-pair integration");
+    }
 
     sim::CalculationSettings tabulated = settings;
     tabulated.measurements = {{"RBS", sim::DetectedProduct::first,
