@@ -67,6 +67,7 @@ struct R33Table {
     std::string naturalElement;
     std::vector<ibeamcore::Isotope> composition;
     int enrichedMassNumber = 0;
+    std::string sourceNotation;
 };
 
 const std::regex reactionPattern(
@@ -284,6 +285,7 @@ R33Table read_table(const std::filesystem::path &file) {
         publication_year(headers),kind,std::move(naturalElement)};
     result.composition=std::move(tableComposition);
     result.enrichedMassNumber=enrichedMassNumber;
+    result.sourceNotation=reactionNotation;
     return result;
 }
 }
@@ -358,7 +360,11 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
             if (!rutherford) {
                 const auto canonical=canonical_r33_reaction(loaded.notation);
                 const auto key = selection.reaction.empty() ? reaction_key(loaded.notation) : canonical;
-                if (!selection.reaction.empty() && canonical_r33_reaction(selection.reaction) != canonical)
+                const auto selectedReaction=selection.reaction.empty()
+                    ? canonical : canonical_r33_reaction(selection.reaction);
+                const bool matchesSource=mixture_elastic(loaded.kind) &&
+                    selectedReaction==canonical_r33_reaction(loaded.sourceNotation);
+                if (!selection.reaction.empty() && selectedReaction != canonical && !matchesSource)
                     throw std::invalid_argument("Reaction header does not match the project channel name");
                 // A named branch has one kinematics definition even when sources round Q differently.
                 const auto [channel, inserted] = namedChannels.try_emplace(key, loaded.channel);

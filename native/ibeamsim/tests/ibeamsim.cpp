@@ -443,6 +443,12 @@ void test_r33_mixture_compositions() {
     sim::R33Selection selection;
     selection.file=file;
     const sim::R33CrossSection sodiumProvider(std::vector{selection});
+    auto isotopeSelection=selection;
+    isotopeSelection.projectile=sim::ion("1H");
+    isotopeSelection.target=sim::ion("Na",23);
+    isotopeSelection.elastic=true;
+    isotopeSelection.reaction="23Na(p,p)23Na";
+    const sim::R33CrossSection selectedNaturalIsotope(std::vector{isotopeSelection});
     const double cosine=std::cos(150.*std::numbers::pi/180.);
     const auto sodiumIon=sim::ion("Na",23);
     const sim::ReactionChannel sodiumElastic{sim::ion("1H"),sodiumIon,sim::ion("1H"),sodiumIon};
@@ -450,6 +456,8 @@ void test_r33_mixture_compositions() {
     const sim::CrossSectionQuery sodiumQuery{sodiumElastic,sim::DetectedProduct::first,150.,cosine,
                                               sodiumSolutions.values[0],sodiumSolutions.size};
     require(sodiumProvider.mb_per_sr(sodiumQuery)>0.,"use natural-composition sodium cross section");
+    require(selectedNaturalIsotope.mb_per_sr(sodiumQuery)>0.,
+            "allow natural-composition data selected for the matching isotope channel");
     std::vector<sim::CrossSectionDiagnostic> diagnostics;
     sodiumProvider.append_diagnostics(sodiumElastic.projectile,{"Na",1.,{}},sim::DetectedProduct::first,
                                       cosine,100.,200.,diagnostics);
