@@ -2,6 +2,10 @@
 #include "../src/detector_response.h"
 #include "../src/reaction_lookup.h"
 #include <future>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <ibeamsim/r33.h>
 #include <ibeamsim/engine.h>
 #ifdef IBEAMSIM_TEST_IBEAMLAB
 #include <ibeamfit/fit.h>
@@ -405,7 +409,53 @@ void test_material_transport() {
             "energy-driven bricks respect a reaction window narrower than the fixed step");
 }
 
+void test_r33_natural_monoisotopic_composition() {
+    const auto directory=std::filesystem::temp_directory_path()/
+        ("ibeamsim-r33-natural-"+std::to_string(
+            std::chrono::steady_clock::now().time_since_epoch().count()));
+    require(std::filesystem::create_directory(directory),"create temporary R33 test directory");
+    struct Cleanup {
+        std::filesystem::path path;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove_all(path,error);
+        }
+    } cleanup{directory};
+    const auto file=directory/"natural.r33";
+    const auto writeTable=[&](const std::string &reaction,const std::string &masses,
+                              const std::string &zeds) {
+        std::ofstream output(file,std::ios::trunc);
+        output << "Version: R33\nReaction: " << reaction
+               << "\nDistribution: Energy\nComposition: natural\nMasses: " << masses
+               << "\nZeds: " << zeds
+               << "\nQvalue: 0\nTheta: 150\nUnits: mb\nData:\n100 0 1 0\n200 0 2 0\nEndData:\n";
+        output.close();
+        require(bool(output),"write R33 natural-composition test table");
+    };
+
+    writeTable("23Na(p,p0)23Na","1,23,1,23","1,11,1,11");
+    const auto metadata=sim::inspect_r33(file);
+    require(metadata.reaction=="23Na(p,p)23Na" && metadata.channel.elastic(),
+            "accept natural composition for monoisotopic sodium");
+    sim::R33Selection selection;
+    selection.file=file;
+    const sim::R33CrossSection provider(std::vector{selection});
+    const double cosine=std::cos(150.*std::numbers::pi/180.);
+    const auto solutions=sim::two_body(metadata.channel,sim::DetectedProduct::first,150.,cosine);
+    const sim::CrossSectionQuery query{metadata.channel,sim::DetectedProduct::first,150.,cosine,
+                                       solutions.values[0],solutions.size};
+    require(provider.mb_per_sr(query)>0.,"use natural-composition sodium cross section");
+
+    writeTable("28Si(p,p0)28Si","1,28,1,28","1,14,1,14");
+    try {
+        (void)sim::inspect_r33(file);
+        require(false,"reject ambiguous natural composition for isotope-specific silicon");
+    } catch (const std::invalid_argument &) {
+    }
+}
+
 void tests() {
+    test_r33_natural_monoisotopic_composition();
     test_asymmetric_straggling();
     test_geometrical_straggling();
     test_dominant_surface_edges();

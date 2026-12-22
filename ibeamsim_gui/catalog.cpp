@@ -12,7 +12,7 @@
 
 namespace ibeamsim_gui {
 namespace {
-constexpr quint32 formatVersion=6;
+constexpr quint32 formatVersion=7;
 
 struct Record {
     qint64 modified=0, size=0;

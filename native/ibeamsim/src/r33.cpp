@@ -188,13 +188,25 @@ R33Table read_table(const std::filesystem::path &file) {
     if ((!natural && residualName.starts_with("nat")) ||
         lower(match[3].str())=="x" || lower(match[5].str())=="x")
         throw std::invalid_argument("inclusive data need branching fractions and identified two-body products");
-    if (!headers["composition"].empty())
+    const auto composition=lower(headers["composition"]);
+    if (!composition.empty() && composition!="natural")
         throw std::invalid_argument("a custom-composition mixture requires a declared mixture model");
     const auto element=natural ? targetName.substr(3) : std::string{};
     const auto abundances=natural ? ibeamcore::natural_isotopes(element) : std::span<const ibeamcore::Isotope>{};
     if (natural && (abundances.empty() || total || residualName!=targetName))
         throw std::invalid_argument("natural-target fallback supports identified differential elastic scattering only");
     const Ion target = natural ? ion(element,abundances.front().massNumber) : reaction_ion(targetName);
+    if (composition=="natural" && !natural) {
+        const auto elementStart=targetName.find_first_not_of("0123456789");
+        const auto naturalElement=elementStart==std::string::npos
+            ? std::string{} : targetName.substr(elementStart);
+        const auto naturalAbundances=naturalElement.empty()
+            ? std::span<const ibeamcore::Isotope>{} : ibeamcore::natural_isotopes(naturalElement);
+        if (naturalAbundances.size()!=1 || std::abs(naturalAbundances.front().fraction-1.)>1e-12 ||
+            target.massNumber!=naturalAbundances.front().massNumber)
+            throw std::invalid_argument(
+                "natural-composition data require an isotope-specific target matching a monoisotopic element");
+    }
     const Ion projectile = reaction_ion(match[2].str());
     const auto qValues = numbers(headers["qvalue"]);
     const Ion ejectile = reaction_ion(match[3].str());

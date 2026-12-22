@@ -27,6 +27,8 @@ enum class R33DataKind { differential, natural_elastic, total };
  * Natural elastic data supply a shared Rutherford correction as a fallback.
  * Angle-integrated two-body data require assumeIsotropicCM and are converted
  * with the corresponding lab Jacobian at evaluation time.
+ * Isotope-specific data marked Composition: natural are accepted only when
+ * the element has one naturally occurring isotope matching the target.
  * Files for the same channel and angle may cover disjoint energy ranges.
  * Rutherford is used for uncovered elastic collisions unless explicit
  * default_rbs intervals are supplied for that channel. Uncovered nonelastic
