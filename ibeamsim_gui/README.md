@@ -52,7 +52,11 @@ from approximation warnings. Results retain those warnings.
 The **Natural** group shows differential elastic tables measured on natural
 targets. They provide a common Rutherford correction for isotope-resolved
 kinematics where an isotope-specific table is unavailable. An enriched sample
-produces an additional composition warning. A total cross section for an
+produces an additional composition warning when natural-target tables are used.
+Tables marked `Composition: Natural` use the natural isotope ratios directly.
+Tables marked `Enriched up to 99%` estimate 99% abundance for the reaction
+isotope and distribute the remaining 1% in natural-isotope ratios; using one
+produces a preflight warning. A total cross section for an
 identified two-body channel can be selected with explicit isotropic CM
 conversion. The engine converts its angle-integrated value using the lab
 Jacobian for each branch. Auto-select uses these estimates only when enabled.

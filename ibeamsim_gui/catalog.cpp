@@ -12,7 +12,7 @@
 
 namespace ibeamsim_gui {
 namespace {
-constexpr quint32 formatVersion=7;
+constexpr quint32 formatVersion=8;
 
 struct Record {
     qint64 modified=0, size=0;
@@ -36,19 +36,21 @@ QDataStream &operator<<(QDataStream &out,const Record &record) {
                << m.channel.target << m.channel.first << m.channel.second << m.channel.qKeV
                << QString::fromStdString(m.reaction) << m.labAngleDegrees << m.minimumKeV
                << m.maximumKeV << qint32(m.publicationYear) << qint32(m.kind)
-               << QString::fromStdString(m.naturalElement);
+               << QString::fromStdString(m.naturalElement) << qint32(m.enrichedMassNumber);
 }
 QDataStream &operator>>(QDataStream &in,Record &record) {
     auto &m=record.metadata;
     QString reaction, naturalElement;
-    qint32 year=0,kind=0;
+    qint32 year=0,kind=0,enrichedMassNumber=0;
     in >> record.modified >> record.size >> record.error >> m.channel.projectile
        >> m.channel.target >> m.channel.first >> m.channel.second >> m.channel.qKeV
-       >> reaction >> m.labAngleDegrees >> m.minimumKeV >> m.maximumKeV >> year >> kind >> naturalElement;
+       >> reaction >> m.labAngleDegrees >> m.minimumKeV >> m.maximumKeV >> year >> kind >> naturalElement
+       >> enrichedMassNumber;
     m.reaction=reaction.toStdString();
     m.publicationYear=year;
     m.kind=static_cast<ibeamsim::R33DataKind>(kind);
     m.naturalElement=naturalElement.toStdString();
+    m.enrichedMassNumber=enrichedMassNumber;
     return in;
 }
 

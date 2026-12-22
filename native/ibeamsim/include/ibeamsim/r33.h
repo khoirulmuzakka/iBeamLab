@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <ibeamcore/sample.h>
 #include <ibeamsim/cross_section.h>
 #include <optional>
 #include <map>
@@ -18,7 +19,7 @@ struct R33Selection {
     bool assumeIsotropicCM = false; ///< Opt into converting an angle-integrated two-body table.
 };
 
-enum class R33DataKind { differential, natural_elastic, total };
+enum class R33DataKind { differential, natural_elastic, estimated_enriched_elastic, total };
 
 /** @brief Load differential R33 tables and explicitly enabled two-body totals.
  *
@@ -27,8 +28,11 @@ enum class R33DataKind { differential, natural_elastic, total };
  * Natural elastic data supply a shared Rutherford correction as a fallback.
  * Angle-integrated two-body data require assumeIsotropicCM and are converted
  * with the corresponding lab Jacobian at evaluation time.
- * Isotope-specific data marked Composition: natural are accepted only when
- * the element has one naturally occurring isotope matching the target.
+ * Elastic data with a Natural composition use natural-isotope abundances and
+ * the Rutherford correction without an enrichment warning. Elastic data
+ * marked "Enriched up to 99%" use an estimated 99% isotope composition, with
+ * the remaining abundance distributed by natural isotope ratios and reported
+ * as an approximation warning.
  * Files for the same channel and angle may cover disjoint energy ranges.
  * Rutherford is used for uncovered elastic collisions unless explicit
  * default_rbs intervals are supplied for that channel. Uncovered nonelastic
@@ -39,9 +43,9 @@ class IBEAMLAB_API R33CrossSection final : public DifferentialCrossSection {
 public:
     struct WeightingRegion {
         const LabCrossSectionTable *table = nullptr;
-        bool natural = false;
+        bool mixture = false;
         bool rutherford = false;
-        double naturalRutherfordAtOne = 0.;
+        double mixtureRutherfordAtOne = 0.;
     };
 
     /** @brief Resolve the active table or fallback inside a weighting interval. */
@@ -83,7 +87,9 @@ private:
         std::string reaction;
         std::string source;
         std::string naturalElement;
-        double naturalRutherfordAtOne = 0.;
+        std::vector<ibeamcore::Isotope> composition;
+        int enrichedMassNumber = 0;
+        double mixtureRutherfordAtOne = 0.;
         double sourceAngle = 0.;
 
         bool matches(const ReactionChannel &, DetectedProduct, double) const;
@@ -96,7 +102,7 @@ private:
     std::vector<Entry> tables_;
     std::map<EntranceKey, std::vector<std::size_t>> entrances_;
     std::map<ChannelKey, std::vector<std::size_t>> channels_;
-    std::map<EntranceKey, std::vector<std::size_t>> natural_;
+    std::map<EntranceKey, std::vector<std::size_t>> mixtures_;
     bool hasApproximations_ = false;
 };
 
@@ -109,6 +115,7 @@ struct R33Metadata {
     int publicationYear = 0; ///< Zero when the source does not identify a year.
     R33DataKind kind = R33DataKind::differential;
     std::string naturalElement;
+    int enrichedMassNumber = 0;
 };
 
 /// Read the channel, angle and usable energy interval of a supported R33 table.

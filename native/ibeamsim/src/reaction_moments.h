@@ -82,7 +82,7 @@ inline std::vector<ReactionSegment> compile_schedule(const DifferentialCrossSect
         } else {
             query.solution = solutions.values[branch];
             const auto region = r33 ? r33->weighting_region(query) : R33CrossSection::WeightingRegion{};
-            const auto *table = region.natural ? region.table : provider.linear_ordinate_table(query);
+            const auto *table = region.mixture ? region.table : provider.linear_ordinate_table(query);
             if (table && std::isfinite(upper)) {
                 if (table->units() == CrossSectionUnits::mb_per_sr)
                     segment.rule = SegmentRule::affine;
@@ -90,12 +90,12 @@ inline std::vector<ReactionSegment> compile_schedule(const DifferentialCrossSect
                     segment.rule = SegmentRule::rutherford_ratio;
                 if (segment.rule != SegmentRule::generic) {
                     double factor = 1.;
-                    if (region.natural && segment.rule == SegmentRule::affine) {
+                    if (region.mixture && segment.rule == SegmentRule::affine) {
                         auto unit = query;
                         unit.energyKeV = 1.;
                         unit.screening = RutherfordScreening::none;
                         unit.solution.energyKeV /= query.energyKeV;
-                        factor = RutherfordCrossSection{}.mb_per_sr(unit) / region.naturalRutherfordAtOne;
+                        factor = RutherfordCrossSection{}.mb_per_sr(unit) / region.mixtureRutherfordAtOne;
                     }
                     segment.valueAtLower = factor * table->tabulated_value(lower);
                     segment.slope = (factor * table->tabulated_value(upper) - segment.valueAtLower) / (upper - lower);
@@ -104,7 +104,7 @@ inline std::vector<ReactionSegment> compile_schedule(const DifferentialCrossSect
                 segment.rule = SegmentRule::rutherford;
             } else if (r33 && !region.table) {
                 segment.rule = SegmentRule::zero;
-            } else if (region.table && !region.natural) {
+            } else if (region.table && !region.mixture) {
                 segment.rule = SegmentRule::lab_table;
                 segment.table = region.table;
             }

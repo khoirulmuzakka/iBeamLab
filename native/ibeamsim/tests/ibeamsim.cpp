@@ -1,10 +1,12 @@
 #include "spectrum_fixture.h"
 #include "../src/detector_response.h"
 #include "../src/reaction_lookup.h"
+#include <algorithm>
 #include <future>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <ibeamcore/isotopes.h>
 #include <ibeamsim/r33.h>
 #include <ibeamsim/engine.h>
 #ifdef IBEAMSIM_TEST_IBEAMLAB
@@ -409,7 +411,7 @@ void test_material_transport() {
             "energy-driven bricks respect a reaction window narrower than the fixed step");
 }
 
-void test_r33_natural_monoisotopic_composition() {
+void test_r33_mixture_compositions() {
     const auto directory=std::filesystem::temp_directory_path()/
         ("ibeamsim-r33-natural-"+std::to_string(
             std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -422,40 +424,94 @@ void test_r33_natural_monoisotopic_composition() {
         }
     } cleanup{directory};
     const auto file=directory/"natural.r33";
-    const auto writeTable=[&](const std::string &reaction,const std::string &masses,
-                              const std::string &zeds) {
+    const auto writeTable=[&](const std::string &reaction,const std::string &composition,
+                              const std::string &masses,const std::string &zeds) {
         std::ofstream output(file,std::ios::trunc);
         output << "Version: R33\nReaction: " << reaction
-               << "\nDistribution: Energy\nComposition: natural\nMasses: " << masses
+               << "\nDistribution: Energy\nComposition: " << composition << "\nMasses: " << masses
                << "\nZeds: " << zeds
                << "\nQvalue: 0\nTheta: 150\nUnits: mb\nData:\n100 0 1 0\n200 0 2 0\nEndData:\n";
         output.close();
         require(bool(output),"write R33 natural-composition test table");
     };
 
-    writeTable("23Na(p,p0)23Na","1,23,1,23","1,11,1,11");
+    writeTable("23Na(p,p0)23Na","Natural","1,23,1,23","1,11,1,11");
     const auto metadata=sim::inspect_r33(file);
-    require(metadata.reaction=="23Na(p,p)23Na" && metadata.channel.elastic(),
-            "accept natural composition for monoisotopic sodium");
+    require(metadata.reaction=="natNa(p,p)natNa" &&
+            metadata.kind==sim::R33DataKind::natural_elastic && metadata.channel.elastic(),
+            "map natural sodium composition to the natNa fallback");
     sim::R33Selection selection;
     selection.file=file;
-    const sim::R33CrossSection provider(std::vector{selection});
+    const sim::R33CrossSection sodiumProvider(std::vector{selection});
     const double cosine=std::cos(150.*std::numbers::pi/180.);
-    const auto solutions=sim::two_body(metadata.channel,sim::DetectedProduct::first,150.,cosine);
-    const sim::CrossSectionQuery query{metadata.channel,sim::DetectedProduct::first,150.,cosine,
-                                       solutions.values[0],solutions.size};
-    require(provider.mb_per_sr(query)>0.,"use natural-composition sodium cross section");
+    const auto sodiumIon=sim::ion("Na",23);
+    const sim::ReactionChannel sodiumElastic{sim::ion("1H"),sodiumIon,sim::ion("1H"),sodiumIon};
+    const auto sodiumSolutions=sim::two_body(sodiumElastic,sim::DetectedProduct::first,150.,cosine);
+    const sim::CrossSectionQuery sodiumQuery{sodiumElastic,sim::DetectedProduct::first,150.,cosine,
+                                              sodiumSolutions.values[0],sodiumSolutions.size};
+    require(sodiumProvider.mb_per_sr(sodiumQuery)>0.,"use natural-composition sodium cross section");
+    std::vector<sim::CrossSectionDiagnostic> diagnostics;
+    sodiumProvider.append_diagnostics(sodiumElastic.projectile,{"Na",1.,{}},sim::DetectedProduct::first,
+                                      cosine,100.,200.,diagnostics);
+    require(diagnostics.empty(),"natural composition does not add a composition warning");
 
-    writeTable("28Si(p,p0)28Si","1,28,1,28","1,14,1,14");
-    try {
-        (void)sim::inspect_r33(file);
-        require(false,"reject ambiguous natural composition for isotope-specific silicon");
-    } catch (const std::invalid_argument &) {
+    writeTable("28Si(p,p0)28Si","Natural","1,28,1,28","1,14,1,14");
+    const auto naturalSilicon=sim::inspect_r33(file);
+    require(naturalSilicon.reaction=="natSi(p,p)natSi" &&
+            naturalSilicon.kind==sim::R33DataKind::natural_elastic,
+            "map natural multi-isotope composition to the natSi fallback");
+    selection.file=file;
+    const sim::R33CrossSection naturalSiliconProvider(std::vector{selection});
+    diagnostics.clear();
+    naturalSiliconProvider.append_diagnostics(sim::ion("1H"),{"Si",1.,{{28,1.}}},
+        sim::DetectedProduct::first,cosine,100.,200.,diagnostics);
+    require(diagnostics.size()==1 && diagnostics.front().code=="r33.natural_target",
+            "warn only when natural-target data are applied to an enriched sample");
+
+    writeTable("24Mg(p,p0)24Mg","Enriched up to 99%","1,24,1,24","1,12,1,12");
+    const auto enrichedMetadata=sim::inspect_r33(file);
+    require(enrichedMetadata.reaction=="natMg(p,p)natMg" &&
+            enrichedMetadata.kind==sim::R33DataKind::estimated_enriched_elastic &&
+            enrichedMetadata.enrichedMassNumber==24,
+            "map enriched magnesium to an estimated natural-style fallback");
+    selection.file=file;
+    const sim::R33CrossSection enriched(std::vector{selection});
+    const auto magnesiumIsotopes=ibeamcore::natural_isotopes("Mg");
+    const auto enrichedNatural=std::find_if(magnesiumIsotopes.begin(),magnesiumIsotopes.end(),
+        [](const auto &isotope){return isotope.massNumber==24;});
+    require(enrichedNatural!=magnesiumIsotopes.end(),"find enriched magnesium reference isotope");
+    double rutherfordAtOne=0.;
+    for (const auto &isotope:magnesiumIsotopes) {
+        const auto target=sim::ion("Mg",isotope.massNumber);
+        const sim::ReactionChannel elastic{sim::ion("1H"),target,sim::ion("1H"),target};
+        const auto solutions=sim::two_body(elastic,sim::DetectedProduct::first,1.,cosine);
+        const auto yield=sim::RutherfordCrossSection{}.mb_per_sr(
+            {elastic,sim::DetectedProduct::first,1.,cosine,solutions.values[0],solutions.size});
+        const auto fraction=isotope.massNumber==24
+            ? .99 : .01*isotope.fraction/(1.-enrichedNatural->fraction);
+        rutherfordAtOne+=fraction*yield;
     }
+    for (const int mass:{24,25,26}) {
+        const auto target=sim::ion("Mg",mass);
+        const sim::ReactionChannel elastic{sim::ion("1H"),target,sim::ion("1H"),target};
+        const auto solutions=sim::two_body(elastic,sim::DetectedProduct::first,150.,cosine);
+        const sim::CrossSectionQuery query{elastic,sim::DetectedProduct::first,150.,cosine,
+                                            solutions.values[0],solutions.size};
+        const auto expected=1.5*sim::RutherfordCrossSection{}.mb_per_sr(query)*150.*150./rutherfordAtOne;
+        require(std::abs(enriched.mb_per_sr(query)-expected)<expected*1e-12,
+                "enriched estimate scales isotope-resolved elastic yields by estimated mixture normalization");
+    }
+    diagnostics.clear();
+    enriched.append_diagnostics(sim::ion("1H"),{"Mg",1.,{}},sim::DetectedProduct::first,
+                                cosine,100.,200.,diagnostics);
+    require(diagnostics.size()==1 &&
+            diagnostics.front().code=="r33.estimated_enriched_composition" &&
+            diagnostics.front().message.find("99%")!=std::string::npos,
+            "estimated enriched composition emits an explicit warning");
 }
 
 void tests() {
-    test_r33_natural_monoisotopic_composition();
+    test_r33_mixture_compositions();
     test_asymmetric_straggling();
     test_geometrical_straggling();
     test_dominant_surface_edges();

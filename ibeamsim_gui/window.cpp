@@ -1713,7 +1713,7 @@ QWidget *Window::buildCatalog() {
     selected_->header()->setSectionResizeMode(1,QHeaderView::ResizeToContents);
     setYearColumn(selected_,2);
     selected_->header()->setSectionResizeMode(3,QHeaderView::Interactive);
-    selected_->header()->resizeSection(3,selected_->fontMetrics().horizontalAdvance("Natural fallback")+24);
+    selected_->header()->resizeSection(3,selected_->fontMetrics().horizontalAdvance("Estimated 99% composition")+24);
     selectionLayout->addWidget(selected_,1);
     auto *automatic=new QPushButton("Auto-select");
     auto *automaticRow=new QHBoxLayout;
@@ -1853,10 +1853,25 @@ QWidget *Window::buildCatalog() {
             refreshCatalog();
     });
     connect(diagnostics_,&QPushButton::clicked,this,[this] {
-        QMessageBox box(QMessageBox::Information,"R33 scan",
-                        QString("%1 files skipped").arg(catalog_.diagnostics.size()),QMessageBox::Ok,catalogDialog_);
-        box.setDetailedText(catalog_.diagnostics.join('\n'));
-        box.exec();
+        const auto log=catalog_.diagnostics.join('\n');
+        QDialog dialog(catalogDialog_);
+        dialog.setWindowTitle("R33 scan details");
+        dialog.setMinimumSize(520,360);
+        dialog.setSizeGripEnabled(true);
+        auto *layout=new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(QString("%1 files skipped").arg(catalog_.diagnostics.size())));
+        auto *details=new QPlainTextEdit(log);
+        details->setReadOnly(true);
+        layout->addWidget(details,1);
+        auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);
+        auto *copy=buttons->addButton("Copy all",QDialogButtonBox::ActionRole);
+        layout->addWidget(buttons);
+        connect(copy,&QPushButton::clicked,&dialog,[log] {
+            QApplication::clipboard()->setText(log);
+        });
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        dialog.resize(780,520);
+        dialog.exec();
     });
     return panel;
 }
@@ -2182,6 +2197,8 @@ void Window::refreshCatalog() {
                                     status=entry["assume_isotropic_cm"].value_or(false) ? "Isotropic CM" : "Needs isotropy opt-in";
                                 else if (m.kind==ibeamsim::R33DataKind::natural_elastic)
                                     status="Natural fallback";
+                                else if (m.kind==ibeamsim::R33DataKind::estimated_enriched_elastic)
+                                    status="Estimated 99% composition";
                                 else
                                     status=angleMatches(m.labAngleDegrees,detectorAngle) ? "Active" :
                                         QString("Using %1° data").arg(number(m.labAngleDegrees));
@@ -2198,6 +2215,10 @@ void Window::refreshCatalog() {
                         item->setTextAlignment(2,Qt::AlignCenter);
                         item->setToolTip(0,file);
                         item->setToolTip(3,status);
+                        if (found!=catalog_.entries.end() &&
+                            found->metadata.kind==ibeamsim::R33DataKind::estimated_enriched_elastic)
+                            item->setToolTip(3,QString("Estimated 99% %1%2; remaining 1% distributed in natural-isotope ratios.")
+                                .arg(found->metadata.enrichedMassNumber).arg(qtext(found->metadata.naturalElement)));
                         item->setData(0,Qt::UserRole,static_cast<qulonglong>(windows_.size()));
                         if (found!=catalog_.entries.end()) {
                             item->setData(0,catalogIndexRole,

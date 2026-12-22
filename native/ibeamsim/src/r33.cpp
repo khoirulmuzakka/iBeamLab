@@ -65,6 +65,8 @@ struct R33Table {
     int year = 0;
     R33DataKind kind = R33DataKind::differential;
     std::string naturalElement;
+    std::vector<ibeamcore::Isotope> composition;
+    int enrichedMassNumber = 0;
 };
 
 const std::regex reactionPattern(
@@ -109,6 +111,10 @@ int publication_year(const std::map<std::string,std::string> &headers) {
 }
 
 constexpr double cosineTolerance = 1e-10;
+
+bool mixture_elastic(R33DataKind kind) {
+    return kind==R33DataKind::natural_elastic || kind==R33DataKind::estimated_enriched_elastic;
+}
 
 std::string reaction_key(std::string text) {
     std::erase_if(text, [](unsigned char ch) { return std::isspace(ch); });
@@ -180,47 +186,83 @@ R33Table read_table(const std::filesystem::path &file) {
     // The target and residual identify individual isotopes. A numeric
     // suffix on the ejectile selects one branch with the declared Q-value.
     std::smatch match;
-    const auto &notation = headers["reaction"];
-    if (!std::regex_match(notation, match, reactionPattern))
+    const auto &reactionNotation = headers["reaction"];
+    if (!std::regex_match(reactionNotation, match, reactionPattern))
         throw std::invalid_argument("expected an identified single-branch two-body reaction; inclusive data need branch yields");
     const auto targetName=target_name(match[1].str()), residualName=target_name(match[5].str());
-    const bool natural=targetName.starts_with("nat");
-    if ((!natural && residualName.starts_with("nat")) ||
+    const bool naturalTarget=targetName.starts_with("nat");
+    if ((!naturalTarget && residualName.starts_with("nat")) ||
         lower(match[3].str())=="x" || lower(match[5].str())=="x")
         throw std::invalid_argument("inclusive data need branching fractions and identified two-body products");
     const auto composition=lower(headers["composition"]);
-    if (!composition.empty() && composition!="natural")
+    const bool naturalComposition=composition=="natural";
+    const bool enrichedComposition=composition=="enriched up to 99%";
+    if (!composition.empty() && !naturalComposition && !enrichedComposition)
         throw std::invalid_argument("a custom-composition mixture requires a declared mixture model");
-    const auto element=natural ? targetName.substr(3) : std::string{};
-    const auto abundances=natural ? ibeamcore::natural_isotopes(element) : std::span<const ibeamcore::Isotope>{};
-    if (natural && (abundances.empty() || total || residualName!=targetName))
+    if (naturalTarget && enrichedComposition)
+        throw std::invalid_argument("enriched composition requires an isotope-specific target");
+    const auto elementStart=naturalTarget ? std::size_t{} : targetName.find_first_not_of("0123456789");
+    const auto element=naturalTarget ? targetName.substr(3) :
+        elementStart==std::string::npos ? std::string{} : targetName.substr(elementStart);
+    const auto abundances=element.empty() ? std::span<const ibeamcore::Isotope>{} :
+        ibeamcore::natural_isotopes(element);
+    if (naturalTarget && (abundances.empty() || total || residualName!=targetName))
         throw std::invalid_argument("natural-target fallback supports identified differential elastic scattering only");
-    const Ion target = natural ? ion(element,abundances.front().massNumber) : reaction_ion(targetName);
-    if (composition=="natural" && !natural) {
-        const auto elementStart=targetName.find_first_not_of("0123456789");
-        const auto naturalElement=elementStart==std::string::npos
-            ? std::string{} : targetName.substr(elementStart);
-        const auto naturalAbundances=naturalElement.empty()
-            ? std::span<const ibeamcore::Isotope>{} : ibeamcore::natural_isotopes(naturalElement);
-        if (naturalAbundances.size()!=1 || std::abs(naturalAbundances.front().fraction-1.)>1e-12 ||
-            target.massNumber!=naturalAbundances.front().massNumber)
-            throw std::invalid_argument(
-                "natural-composition data require an isotope-specific target matching a monoisotopic element");
-    }
+    const Ion target=naturalTarget ? ion(element,abundances.front().massNumber) : reaction_ion(targetName);
     const Ion projectile = reaction_ion(match[2].str());
     const auto qValues = numbers(headers["qvalue"]);
     const Ion ejectile = reaction_ion(match[3].str());
-    const Ion residual = natural ? target : reaction_ion(residualName);
-    const ReactionChannel channel{projectile, target, ejectile, residual,
-                                  qValues.empty() ? 0 : qValues.front()};
-    if (natural && !channel.elastic())
+    const Ion rawResidual=naturalTarget ? target : reaction_ion(residualName);
+    const ReactionChannel rawChannel{projectile,target,ejectile,rawResidual,
+                                     qValues.empty() ? 0 : qValues.front()};
+    if (naturalTarget && !rawChannel.elastic())
         throw std::invalid_argument("natural-target nonelastic spectra need isotope-resolved branches and yields");
+    auto kind=total ? R33DataKind::total :
+        naturalTarget ? R33DataKind::natural_elastic : R33DataKind::differential;
+    auto tableComposition=std::vector<ibeamcore::Isotope>{};
+    int enrichedMassNumber=0;
+    auto notation=std::string(headers["reaction"]);
+    auto channel=rawChannel;
+    std::string naturalElement=naturalTarget ? element : std::string{};
+    if (naturalTarget)
+        tableComposition.assign(abundances.begin(),abundances.end());
+    if (naturalComposition && rawChannel.elastic() && !naturalTarget) {
+        if (total || residualName!=targetName ||
+            std::none_of(abundances.begin(),abundances.end(),[&](const auto &isotope) {
+                return isotope.massNumber==target.massNumber && isotope.fraction>0.;
+            }))
+            throw std::invalid_argument("natural elastic composition must identify a naturally occurring isotope");
+        kind=R33DataKind::natural_elastic;
+        tableComposition.assign(abundances.begin(),abundances.end());
+        naturalElement=element;
+    } else if (enrichedComposition) {
+        if (total || !rawChannel.elastic() || residualName!=targetName)
+            throw std::invalid_argument("enriched composition estimates are supported for elastic isotope-specific data");
+        const auto enriched=std::find_if(abundances.begin(),abundances.end(),[&](const auto &isotope) {
+            return isotope.massNumber==target.massNumber;
+        });
+        if (enriched==abundances.end() || !(1.-enriched->fraction>0.))
+            throw std::invalid_argument("enriched isotope is absent from the natural isotope reference");
+        tableComposition.reserve(abundances.size());
+        for (const auto &isotope:abundances)
+            tableComposition.push_back({isotope.massNumber,isotope.massNumber==target.massNumber
+                ? .99 : .01*isotope.fraction/(1.-enriched->fraction)});
+        kind=R33DataKind::estimated_enriched_elastic;
+        enrichedMassNumber=target.massNumber;
+        naturalElement=element;
+    }
+    if (mixture_elastic(kind)) {
+        const auto mixtureTarget=ion(element,abundances.front().massNumber);
+        channel=ReactionChannel{projectile,mixtureTarget,projectile,mixtureTarget,
+                                qValues.empty() ? 0. : qValues.front()};
+        notation="nat"+element+"("+match[2].str()+","+match[3].str()+match[4].str()+")nat"+element;
+    }
     if ((!channel.elastic() && qValues.empty()) ||
         (!qValues.empty() && std::any_of(qValues.begin() + 1, qValues.end(),
                                          [](double q) { return q != 0; })))
         throw std::invalid_argument("expected one Q-value for this reaction branch");
-    if (projectile.atomicNumber + target.atomicNumber != ejectile.atomicNumber + residual.atomicNumber ||
-        projectile.massNumber + target.massNumber != ejectile.massNumber + residual.massNumber)
+    if (projectile.atomicNumber + channel.target.atomicNumber != channel.first.atomicNumber + channel.second.atomicNumber ||
+        projectile.massNumber + channel.target.massNumber != channel.first.massNumber + channel.second.massNumber)
         throw std::invalid_argument("reaction does not conserve charge and mass number");
     if (units == "rr" && !channel.elastic())
         throw std::invalid_argument("Rutherford ratios require elastic scattering");
@@ -228,18 +270,21 @@ R33Table read_table(const std::filesystem::path &file) {
     const auto zeds = numbers(headers["zeds"]);
     const auto masses = numbers(headers["masses"]);
     if (!zeds.empty() && zeds != std::vector<double>{double(projectile.atomicNumber),
-            double(target.atomicNumber), double(ejectile.atomicNumber), double(residual.atomicNumber)})
+            double(target.atomicNumber), double(ejectile.atomicNumber), double(rawResidual.atomicNumber)})
         throw std::invalid_argument("Zeds disagree with Reaction");
     if (!masses.empty() && (masses.size() != 4 || std::round(masses[0]) != projectile.massNumber ||
-        (!natural && std::round(masses[1]) != target.massNumber) || std::round(masses[2]) != ejectile.massNumber ||
-        (!natural && std::round(masses[3]) != residual.massNumber)))
+        (!mixture_elastic(kind) && std::round(masses[1]) != target.massNumber) ||
+        std::round(masses[2]) != ejectile.massNumber ||
+        (!mixture_elastic(kind) && std::round(masses[3]) != rawResidual.massNumber)))
         throw std::invalid_argument("Masses disagree with Reaction");
 
-    return {channel, total ? 0. : theta.front(), notation, std::move(points),
-            total ? CrossSectionUnits::total_isotropic_cm :
-                units == "rr" ? CrossSectionUnits::rutherford_ratio : CrossSectionUnits::mb_per_sr,
-            publication_year(headers), total ? R33DataKind::total :
-                natural ? R33DataKind::natural_elastic : R33DataKind::differential, element};
+    R33Table result{channel,total ? 0. : theta.front(),std::move(notation),std::move(points),
+        total ? CrossSectionUnits::total_isotropic_cm :
+            units=="rr" ? CrossSectionUnits::rutherford_ratio : CrossSectionUnits::mb_per_sr,
+        publication_year(headers),kind,std::move(naturalElement)};
+    result.composition=std::move(tableComposition);
+    result.enrichedMassNumber=enrichedMassNumber;
+    return result;
 }
 }
 
@@ -264,13 +309,13 @@ R33Metadata inspect_r33(const std::filesystem::path &file) {
     (void)LabCrossSectionTable(table.channel, DetectedProduct::first, table.angle,
                               std::move(table.points), file.generic_string(), table.units);
     return {table.channel, canonical_r33_reaction(table.notation), table.angle, minimum, maximum,
-            table.year,table.kind,std::move(table.naturalElement)};
+            table.year,table.kind,std::move(table.naturalElement),table.enrichedMassNumber};
 }
 
 bool R33CrossSection::Entry::matches(const ReactionChannel &candidate, DetectedProduct detected,
                                      double labCosine) const {
     return detected == DetectedProduct::first &&
-        (kind==R33DataKind::natural_elastic ? candidate.elastic() && channel.projectile==candidate.projectile &&
+        (mixture_elastic(kind) ? candidate.elastic() && channel.projectile==candidate.projectile &&
             channel.target.atomicNumber==candidate.target.atomicNumber : channel==candidate) &&
         (kind==R33DataKind::total || std::abs(cosine-labCosine)<=cosineTolerance);
 }
@@ -321,7 +366,7 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
                     loaded.channel.qKeV = channel->second.qKeV;
             }
             if ((selection.projectile && loaded.channel.projectile != *selection.projectile) ||
-                (selection.target && (loaded.kind==R33DataKind::natural_elastic
+                (selection.target && (mixture_elastic(loaded.kind)
                     ? loaded.channel.target.atomicNumber!=selection.target->atomicNumber
                     : loaded.channel.target!=*selection.target)) ||
                 (selection.elastic && loaded.channel.elastic() != *selection.elastic))
@@ -347,11 +392,11 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
             if (minimum >= maximum)
                 throw std::invalid_argument("selected energy interval does not intersect the file's coverage");
             for (const auto &entry : tables_) {
-                const bool natural=entry.kind==R33DataKind::natural_elastic;
-                const bool sameTarget=natural
-                    ? loaded.kind==R33DataKind::natural_elastic && entry.naturalElement==loaded.naturalElement &&
+                const bool mixture=mixture_elastic(entry.kind);
+                const bool sameTarget=mixture
+                    ? mixture_elastic(loaded.kind) && entry.naturalElement==loaded.naturalElement &&
                         entry.channel.projectile==loaded.channel.projectile
-                    : loaded.kind!=R33DataKind::natural_elastic && entry.channel==loaded.channel;
+                    : !mixture_elastic(loaded.kind) && entry.channel==loaded.channel;
                 if (sameTarget &&
                     (entry.kind==R33DataKind::total || loaded.kind==R33DataKind::total ||
                         std::abs(entry.cosine - cosine) <= 2 * cosineTolerance) &&
@@ -374,21 +419,23 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
             hasApproximations_ |= loaded.kind!=R33DataKind::differential ||
                 (!rutherford && std::abs(std::cos(loaded.angle*std::numbers::pi/180.)-cosine)>cosineTolerance);
             entry.naturalElement=std::move(loaded.naturalElement);
-            if (entry.kind==R33DataKind::natural_elastic && entry.units==CrossSectionUnits::mb_per_sr) {
+            entry.composition=std::move(loaded.composition);
+            entry.enrichedMassNumber=loaded.enrichedMassNumber;
+            if (mixture_elastic(entry.kind) && entry.units==CrossSectionUnits::mb_per_sr) {
                 constexpr auto detected=DetectedProduct::first;
                 const auto projectile=entry.channel.projectile;
-                for (const auto &isotope:ibeamcore::natural_isotopes(entry.naturalElement)) {
+                for (const auto &isotope:entry.composition) {
                     if (isotope.fraction<=0.)
                         continue;
                     const auto target=ion(entry.naturalElement,isotope.massNumber);
                     const ReactionChannel channel{projectile,target,projectile,target};
                     const auto solutions=two_body(channel,detected,1.,cosine);
                     for (const auto &solution:solutions)
-                        entry.naturalRutherfordAtOne+=isotope.fraction*RutherfordCrossSection{}.mb_per_sr(
+                        entry.mixtureRutherfordAtOne+=isotope.fraction*RutherfordCrossSection{}.mb_per_sr(
                             {channel,detected,1.,cosine,solution,solutions.size});
                 }
-                if (!(entry.naturalRutherfordAtOne>0.) || !std::isfinite(entry.naturalRutherfordAtOne))
-                    throw std::invalid_argument("natural-target table has no finite Rutherford normalization at the applied angle");
+                if (!(entry.mixtureRutherfordAtOne>0.) || !std::isfinite(entry.mixtureRutherfordAtOne))
+                    throw std::invalid_argument("mixture table has no finite Rutherford normalization at the applied angle");
             }
             if (!rutherford)
                 entry.table.emplace(loaded.channel, DetectedProduct::first, angle,
@@ -403,8 +450,8 @@ R33CrossSection::R33CrossSection(const std::vector<R33Selection> &selections) {
     });
     for (std::size_t i = 0; i < tables_.size(); ++i) {
         const auto &channel = tables_[i].channel;
-        if (tables_[i].kind==R33DataKind::natural_elastic) {
-            natural_[entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.})].push_back(i);
+        if (mixture_elastic(tables_[i].kind)) {
+            mixtures_[entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.})].push_back(i);
             continue;
         }
         channels_[channel_key(channel)].push_back(i);
@@ -456,13 +503,13 @@ R33CrossSection::WeightingRegion R33CrossSection::weighting_region(const CrossSe
         }
     if (!query.channel.elastic())
         return {};
-    const auto natural = natural_.find(entrance_key(query.channel.projectile, {query.channel.target.atomicNumber, 0, 0.}));
-    if (natural != natural_.end())
-        for (const auto i : natural->second) {
+    const auto mixture = mixtures_.find(entrance_key(query.channel.projectile, {query.channel.target.atomicNumber, 0, 0.}));
+    if (mixture != mixtures_.end())
+        for (const auto i : mixture->second) {
             const auto &entry = tables_[i];
             if (entry.matches(query.channel, query.detected, query.labCosine) &&
                 query.energyKeV >= entry.minimumKeV && query.energyKeV <= entry.maximumKeV)
-                return {&*entry.table, true, false, entry.naturalRutherfordAtOne};
+                return {&*entry.table, true, false, entry.mixtureRutherfordAtOne};
         }
     return {nullptr, false, coveredRutherford || !explicitRutherford};
 }
@@ -476,7 +523,7 @@ double R33CrossSection::evaluate(const CrossSectionQuery &query, double lo, doub
         return weighting ? RutherfordCrossSection{}.weighting_value(query)
                          : RutherfordCrossSection{}.mean_mb_per_sr(query, lo, hi);
     }
-    if (!region.natural)
+    if (!region.mixture)
         return cursor ? region.table->ordered_mb_per_sr(query, lo, hi, *cursor)
                       : region.table->mean_mb_per_sr(query, lo, hi);
     const auto value = cursor ? region.table->ordered_tabulated_value(query.energyKeV, *cursor)
@@ -486,7 +533,7 @@ double R33CrossSection::evaluate(const CrossSectionQuery &query, double lo, doub
     const auto isotopeYield = RutherfordCrossSection{}.mb_per_sr(normalization);
     if (region.table->units() == CrossSectionUnits::rutherford_ratio)
         return isotopeYield * value;
-    return value * (isotopeYield * query.energyKeV * query.energyKeV / region.naturalRutherfordAtOne);
+    return value * (isotopeYield * query.energyKeV * query.energyKeV / region.mixtureRutherfordAtOne);
 }
 
 void R33CrossSection::append_reactions(Ion projectile, Ion target, DetectedProduct detected,
@@ -524,13 +571,14 @@ void R33CrossSection::append_diagnostics(Ion projectile,const ibeamcore::Species
         return;
     const auto z=ibeamcore::atomic_number(species.element);
     const auto naturalAbundances=ibeamcore::natural_isotopes(species.element);
-    const bool enriched=!species.isotopes.empty() && !ibeamcore::same_isotopes(species.isotopes,naturalAbundances);
+    const bool enrichedSample=!species.isotopes.empty() &&
+        !ibeamcore::same_isotopes(species.isotopes,naturalAbundances);
     for (const auto &entry:tables_) {
         if (!entry.table || entry.channel.projectile!=projectile || entry.channel.target.atomicNumber!=z ||
             !entry.matches(entry.channel,detected,cosine) ||
             std::max(lower,entry.minimumKeV)>=std::min(upper,entry.maximumKeV))
             continue;
-        if (entry.kind!=R33DataKind::natural_elastic) {
+        if (!mixture_elastic(entry.kind)) {
             const auto isotopes=ibeamcore::resolved_isotopes(species);
             if (std::none_of(isotopes.begin(),isotopes.end(),[&](const auto &isotope) {
                 return isotope.massNumber==entry.channel.target.massNumber && isotope.fraction>0.;
@@ -544,10 +592,16 @@ void R33CrossSection::append_diagnostics(Ion projectile,const ibeamcore::Species
         else if (std::abs(std::cos(entry.sourceAngle*std::numbers::pi/180.)-cosine)>cosineTolerance)
             out.push_back({DiagnosticSeverity::warning,"r33.angle_reuse",
                 "Reusing "+std::to_string(entry.sourceAngle)+"° data at the detector angle without angular interpolation for "+description});
-        if (entry.kind==R33DataKind::natural_elastic)
-            out.push_back({DiagnosticSeverity::warning,"r33.natural_target",
-                std::string(enriched ? "Using natural-target data for an enriched composition. " : "")+
+        if (entry.kind==R33DataKind::estimated_enriched_elastic)
+            out.push_back({DiagnosticSeverity::warning,"r33.estimated_enriched_composition",
+                std::string("Using an estimated enriched-target composition for ")+
+                std::to_string(entry.enrichedMassNumber)+
+                entry.naturalElement+": 99% of that isotope, with the remaining 1% distributed in natural-isotope ratios. "+
                 "Isotope-resolved elastic yields are inferred from a common Rutherford correction for "+description});
+        else if (entry.kind==R33DataKind::natural_elastic && enrichedSample)
+            out.push_back({DiagnosticSeverity::warning,"r33.natural_target",
+                std::string("Using natural-target data for an enriched composition. Isotope-resolved elastic yields are inferred ")+
+                "from a common Rutherford correction for "+description});
     }
 }
 
@@ -567,7 +621,7 @@ void R33CrossSection::append_energy_boundaries(const ReactionChannel &channel,
     };
     append(channels_,channel_key(channel));
     if (channel.elastic())
-        append(natural_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
+        append(mixtures_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
 }
 
 const LabCrossSectionTable *R33CrossSection::linear_ordinate_table(const CrossSectionQuery &q) const {
@@ -595,7 +649,7 @@ void R33CrossSection::append_weighting_knots(const ReactionChannel &channel, Det
     };
     append(channels_, channel_key(channel));
     if (channel.elastic())
-        append(natural_, entrance_key(channel.projectile, {channel.target.atomicNumber, 0, 0.}));
+        append(mixtures_, entrance_key(channel.projectile, {channel.target.atomicNumber, 0, 0.}));
 }
 
 void R33CrossSection::append_step_intervals(const ReactionChannel &channel,
@@ -626,7 +680,7 @@ void R33CrossSection::append_step_intervals(const ReactionChannel &channel,
     };
     append(channels_,channel_key(channel));
     if (channel.elastic())
-        append(natural_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
+        append(mixtures_,entrance_key(channel.projectile,{channel.target.atomicNumber,0,0.}));
 }
 
 std::string R33CrossSection::provenance() const {
@@ -637,6 +691,8 @@ std::string R33CrossSection::provenance() const {
             result += ":isotropic-cm";
         else if (entry.kind==R33DataKind::natural_elastic)
             result += ":natural-rutherford-correction";
+        else if (entry.kind==R33DataKind::estimated_enriched_elastic)
+            result += ":estimated-enriched-rutherford-correction";
         if (entry.kind!=R33DataKind::total && entry.table &&
             std::abs(std::cos(entry.sourceAngle*std::numbers::pi/180.)-entry.cosine)>cosineTolerance)
             result += ":reused-"+std::to_string(entry.sourceAngle)+"deg";

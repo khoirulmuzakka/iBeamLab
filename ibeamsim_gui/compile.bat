@@ -23,7 +23,7 @@ if not defined Qt6_DIR (
 )
 if not exist "%Qt6_DIR%\Qt6Config.cmake" exit /b 1
 for %%I in ("%Qt6_DIR%\..\..\..") do set "QT_ROOT=%%~fI"
-cmake %FRESH_CONFIG% -S "%SRC%" -B "%BUILD%" -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="%Qt6_DIR%"
+cmake %FRESH_CONFIG% -S "%SRC%" -B "%BUILD%" -G "Visual Studio 17 2022" -A x64 -DQt6_DIR="%Qt6_DIR%" -DCMAKE_PREFIX_PATH="%QT_ROOT%;%CMAKE_PREFIX_PATH%"
 if errorlevel 1 exit /b 1
 cmake --build "%BUILD%" --config "%CONFIG%" --target ibeamsim_app --parallel %CLEAN_BUILD%
 if errorlevel 1 exit /b 1
