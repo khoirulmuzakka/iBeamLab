@@ -1,12 +1,22 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <span>
 #include <vector>
 
-namespace ibeamsim::transport_integrals {
+namespace ibeamtransport {
+
+using WeakNoiseIntegrals = std::array<std::vector<double>, 5>;
+
+WeakNoiseIntegrals build_weak_noise_integrals(double spacing, std::span<const double> power,
+    std::span<const double> varianceRates, std::span<const double> j2);
+
+struct WeakNoiseCorrection {
+    double mean = 0., third = 0.;
+};
 
 // Cumulative integrals on a uniform grid starting at the transport cutoff.
 // The tables are written by the thread that owns the simulation workspace.
@@ -16,16 +26,18 @@ struct TransportTable {
     double maximumEnergy = 0;
     double spacing = 0;
     std::vector<double> ranges, stoppingPowers, varianceIntegral, thirdIntegral;
-};
-
-struct RangeArrival {
-    double energy;
-    double initialPower = 1, finalPower = 1, addedVariance = 0, addedThird = 0;
+    WeakNoiseIntegrals weakNoise;
 };
 
 struct RangePoint {
     std::size_t index;
     double fraction;
+};
+
+struct RangeArrival {
+    double energy;
+    double initialPower = 1, finalPower = 1, addedVariance = 0, addedThird = 0;
+    RangePoint start{}, end{};
 };
 
 inline RangePoint range_point(const TransportTable &table, double cutoff, double energy) {
@@ -63,6 +75,25 @@ inline double integral_difference(std::span<const double> values, RangePoint hig
            (1. - low.fraction) * (values[low.index + 1] - values[low.index]);
 }
 
+inline WeakNoiseCorrection weak_noise_correction(const WeakNoiseIntegrals &tables,
+    std::span<const double> j2, RangePoint start, RangePoint end, double normalizedVariance,
+    double finalPower, bool withThird) {
+    if (tables[0].empty())
+        return {};
+    const double a = normalizedVariance + interpolate(j2, start);
+    const auto integral = [&](std::size_t k) { return integral_difference(tables[k], start, end); };
+    const double curvature = integral(0);
+    const double curvatureJ = integral(1);
+    const double first = std::fma(a, curvature, -curvatureJ);
+    WeakNoiseCorrection result{-.5 * finalPower * first};
+    if (withThird) {
+        const double squared = std::fma(a, std::fma(a, curvature, -2. * curvatureJ), integral(2));
+        result.third = 3. * finalPower * finalPower * finalPower *
+            (std::fma(a, integral(3), -integral(4)) - squared);
+    }
+    return result;
+}
+
 inline RangeArrival range_arrival(const TransportTable &table, double cutoff, double energy, double distance,
                                   bool withVariance, bool withThird = false, bool withPowers = false) {
     const auto initial = range_point(table, cutoff, energy);
@@ -71,6 +102,8 @@ inline RangeArrival range_arrival(const TransportTable &table, double cutoff, do
         return {cutoff};
     const auto final = inverse_range(table, remaining, initial.index);
     RangeArrival result{range_energy(table, cutoff, final)};
+    result.start = initial;
+    result.end = final;
     if (withVariance || withPowers) {
         const auto power = [&](RangePoint point) {
             if (!table.stoppingPowers.empty())
@@ -89,4 +122,5 @@ inline RangeArrival range_arrival(const TransportTable &table, double cutoff, do
     return result;
 }
 
-} // namespace ibeamsim::transport_integrals
+} // namespace ibeamtransport
+

@@ -208,6 +208,13 @@ Project Project::open(const fs::path &path) {
         throw std::invalid_argument("Expected an iBeamSim version 2 project");
     if (project.document.contains("fitting") && !project.document["fitting"].is_table())
         throw std::invalid_argument("Expected a table for fitting settings");
+    if (auto *transport = project.document["calculation"]["transport"].as_table();
+        transport && transport->contains("quadratic_correction")) {
+        if (!transport->contains("gridding_quadratic_deviation"))
+            transport->insert_or_assign("gridding_quadratic_deviation",
+                                        read(*transport, "quadratic_correction", true));
+        transport->erase("quadratic_correction");
+    }
     rebaseAssets(project, project.file.parent_path(), false);
     const auto experiment=project.experiment();
     experiment.validate();
@@ -329,6 +336,7 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     CalculationSettings settings;
     settings.requireCrossSectionCoverage=true;
     settings.transport.cutoffKeV = read(section({"calculation", "transport"}), "cutoff_kev", 10.);
+    settings.transport.quadraticCorrection = read(section({"calculation", "transport"}), "gridding_quadratic_deviation", true);
     auto steps = [&](std::string_view direction, StepSettings &step) {
         const auto &data = section({"calculation", "transport", direction});
         step.mode = choice(data, "mode", step.mode, {{"adaptive", StepMode::adaptive}, {"fixed", StepMode::fixed}});
@@ -368,8 +376,14 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
         SmallAngleScatteringModel::none, {{"None", SmallAngleScatteringModel::none},
         {"Amsel", SmallAngleScatteringModel::amsel}, {"Szilagyi", SmallAngleScatteringModel::szilagyi}});
     settings.scattering.dual = read(scattering, "dual", false);
-    settings.detectorResponse.evaluation = choice(section({"calculation", "detector_response"}),
+    const auto &response = section({"calculation", "detector_response"});
+    settings.detectorResponse.evaluation = choice(response,
         "evaluation", GaussianEvaluation::lookup, {{"lookup", GaussianEvaluation::lookup}, {"analytic", GaussianEvaluation::analytic}});
+    settings.detectorResponse.assembly = choice(response, "assembly", SpectrumAssembly::individual,
+        {{"individual", SpectrumAssembly::individual}, {"batched", SpectrumAssembly::batched},
+         {"grouped", SpectrumAssembly::grouped}});
+    settings.detectorResponse.groupWidthKeV = read(response, "group_width_kev", 0.);
+    settings.detectorResponse.groupWidthFwhmFraction = read(response, "group_width_fwhm_fraction", .4);
     const auto &pileup = section({"calculation", "pileup"});
     const int pileupModel = choice(pileup, "model", 0, {{"none", 0}, {"pair_sum", 1}, {"accurate", 2}});
     if (pileupModel != 0)

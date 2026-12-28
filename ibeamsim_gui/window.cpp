@@ -962,6 +962,15 @@ QWidget *Window::buildSettings(bool calculation) {
         layout->addWidget(buildCatalog());
         auto *transport=group("Transport","transport");
         field(transport,"Cutoff (keV)",{"calculation","transport"},"cutoff_kev","10");
+        auto *quadratic = new QCheckBox("Gridding quadratic deviation");
+        quadratic->setChecked(std::as_const(project_).section({"calculation","transport"})
+                                  ["gridding_quadratic_deviation"].value_or(true));
+        quadratic->setToolTip("Correct mean energy for stopping curvature and skewness for energy-dependent straggling.");
+        transport->addRow(quadratic);
+        connect(quadratic, &QCheckBox::toggled, this, [this](bool enabled) {
+            project_.section({"calculation","transport"}).insert_or_assign("gridding_quadratic_deviation", enabled);
+            changed();
+        });
         field(transport,"Detected product",{"calculation"},"detected_product","scattered_projectile",{"scattered_projectile","target_recoil"});
         for (auto direction : {"incident","outgoing"}) {
             const auto title=QString::fromLatin1(direction);
@@ -1096,6 +1105,19 @@ QWidget *Window::buildSettings(bool calculation) {
         field(scattering,"Small-angle model",{"calculation","scattering"},"multiple_scattering_small_angle_model","None",{"None","Amsel","Szilagyi"});
         auto *response=group("Detector response and pileup","response");
         field(response,"Response",{"calculation","detector_response"},"evaluation","lookup",{"lookup","analytic"});
+        auto *assembly = qobject_cast<QComboBox *>(field(response, "Spectrum assembly",
+            {"calculation","detector_response"}, "assembly", "individual", {"individual","batched","grouped"}));
+        auto *groupFraction = field(response, "Group width / detector FWHM", {"calculation","detector_response"},
+                                    "group_width_fwhm_fraction", "0.4");
+        auto *groupWidth = field(response, "Group width override (keV)", {"calculation","detector_response"},
+                                 "group_width_kev", "0");
+        groupWidth->setToolTip("Use 0 to calculate the group width from the detector FWHM.");
+        const auto updateGroupWidth = [=](const QString &value) {
+            setFieldEnabled(response, groupFraction, value == "grouped");
+            setFieldEnabled(response, groupWidth, value == "grouped");
+        };
+        connect(assembly, &QComboBox::currentTextChanged, page, updateGroupWidth);
+        updateGroupWidth(assembly->currentText());
         auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","none",
                                                    {"none","pair_sum","accurate"}));
         pileup->setToolTip(tr("Accurate pileup assumes ADC pulse heights are proportional to one-based channel numbers."));

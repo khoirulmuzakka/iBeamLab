@@ -311,3 +311,29 @@ reference and the `ibeamsim_benchmark` executable. Build that target in the
 repository root project with `IBEAMLAB_ENABLE_SIMNRA=ON` and
 `IBEAMLAB_BUILD_BENCHMARKS=ON`. Pass `--sample nmc` for the five-layer
 spectrum comparison, transport convergence, and throughput measurements.
+
+## Spectrum assembly
+
+Projects can select the assembly method in the Detector response settings or in TOML.
+
+```toml
+[calculation.detector_response]
+assembly = "individual"
+group_width_fwhm_fraction = 0.4
+# group_width_kev = 8.0  # Optional absolute override.
+```
+
+- **Individual** is the default. Each contribution is deposited as soon as its outgoing transport finishes.
+- **Batched** buffers contribution intervals and response moments and deposits them in the original order after transport. It uses the same deposition kernels and retains the original spectrum. There is no separate SIMD kernel across contributions.
+- **Grouped** streams contributions into bins of their detected mean energy, subdivided by power-of-two width class and by element when elemental spectra are requested. It accumulates yield and the first three moments about the bin center. The finite brick interval adds its width squared divided by 12 to the variance. Multi-contribution bins use the existing Gaussian or two-piece response from the accumulated moments. This path does not use a fourth cumulant. Singleton groups and contributions with a standard deviation below the effective group width use the individual response. Detector variance is already included in the contribution moments.
+
+The default group width is 40% of each detector's FWHM. A positive `group_width_kev` overrides it, and zero selects FWHM scaling. With zero FWHM and no override, grouped assembly deposits individually.
+
+The Release benchmark below uses 15 warm runs per mode, one worker, automatic channel sizing, and 1 keV detector channels. Timings are end to end. Error is the sum of absolute channel differences divided by the individual spectrum's total counts. The smooth fixture has a thick Cu/Ni layer. The resonance fixture has a sharp Cu resonance with Gaussian cross-section weighting. Both use a fine 0.25 keV incident step.
+
+| Fixture with elemental spectra | Individual | Batched | Grouped at 2 keV | Grouped at 8 keV |
+| --- | ---: | ---: | ---: | ---: |
+| Thick smooth | 27.96 ms | 23.64 ms, exact | 12.89 ms, 0.00214% error | 8.57 ms, 0.00287% error |
+| Sharp resonance | 5.74 ms | 5.41 ms, exact | 5.40 ms, 0.00409% error | 3.72 ms, 0.0293% error |
+
+With 16 keV groups these fixtures fell back to individual deposition because their contributions were narrower than the grouping width. Group width affects both error and the fraction of contributions eligible for grouping. Run `ibeamsim_assembly_benchmark` from a standalone Release build with testing or native benchmarks enabled to repeat the comparison.

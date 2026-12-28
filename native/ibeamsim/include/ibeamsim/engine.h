@@ -20,6 +20,7 @@ enum class StepMode { adaptive, fixed };
 enum class NuclearStoppingModel { none, tabulated, universal };
 enum class StragglingDistribution { gaussian, asymmetric_gaussian };
 enum class GaussianEvaluation { lookup, analytic };
+enum class SpectrumAssembly { individual, batched, grouped };
 
 struct StepSettings {
     StepMode mode = StepMode::adaptive;
@@ -35,6 +36,7 @@ struct TransportSettings {
     double cutoffKeV = 10; ///< Minimum energy for incident and outgoing transport.
     StepSettings incident; ///< Selects the collision brick widths.
     StepSettings outgoing{StepMode::adaptive, 32, 2}; ///< Selects ejectile transport through the sample and foil.
+    bool quadraticCorrection = true; ///< Apply leading weak-noise corrections on range-table segments.
 };
 
 struct StoppingSettings {
@@ -59,6 +61,9 @@ struct ScatteringSettings {
 
 struct DetectorResponseSettings {
     GaussianEvaluation evaluation = GaussianEvaluation::lookup;
+    SpectrumAssembly assembly = SpectrumAssembly::individual;
+    double groupWidthKeV = 0.; ///< Absolute override. Zero uses the detector FWHM.
+    double groupWidthFwhmFraction = .4; ///< Group width as a fraction of the detector FWHM.
 };
 
 struct PileupSettings {

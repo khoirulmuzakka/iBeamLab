@@ -1,17 +1,17 @@
 #pragma once
 
 #include "layer_geometry.h"
-#include "transport_integrals.h"
 
 #include <ibeamcore/isotopes.h>
 #include <ibeamsim/engine.h>
+#include <ibeamtransport/range.h>
 
 #include <map>
 #include <numeric>
 #include <tuple>
 
 namespace ibeamsim::particle_transport {
-using namespace transport_integrals;
+using namespace ibeamtransport;
 
 inline double stopping(const CalculationSettings &settings, Ion particle, const ibeamcore::Layer &material,
                 double energy) {
@@ -246,6 +246,17 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
             }
             previous = next;
         }
+        if (withVariance && settings.transport.quadraticCorrection && size >= 3) {
+            thread_local std::vector<double> varianceRates;
+            varianceRates.resize(size + 1);
+            for (std::size_t i = 0; i <= size; ++i) {
+                const double power = table.stoppingPowers[i];
+                varianceRates[i] = baseRate + (corrections.empty() ? 0. : scale * corrections[i]) +
+                                   poreRate * power * power;
+            }
+            table.weakNoise = build_weak_noise_integrals(spacing, table.stoppingPowers,
+                                                        varianceRates, table.varianceIntegral);
+        }
         return true;
     };
     try {
@@ -279,14 +290,24 @@ double range_transport(const TransportTable &table, double cutoff, double energy
     const bool withThird = third && table.hasVariance;
     const auto arrival = range_arrival(table, cutoff, energy, distance,
                                        variance != nullptr || withThird, withThird && !table.thirdIntegral.empty(), needPowers);
-    if (withThird && arrival.energy > cutoff)
+    if (arrival.energy <= cutoff)
+        return arrival.energy;
+    if (withThird)
         *third = cube(arrival.finalPower) * (*third / cube(arrival.initialPower) - arrival.addedThird);
-    if (variance && arrival.energy > cutoff)
-        *variance = arrival.finalPower * arrival.finalPower *
-                    (*variance / (arrival.initialPower * arrival.initialPower) + arrival.addedVariance);
-    if (needPowers && arrival.energy > cutoff)
+    if (needPowers)
         *powers = {arrival.initialPower, arrival.finalPower, true};
-    return arrival.energy;
+    if (!variance)
+        return arrival.energy;
+    const double normalized = *variance / (arrival.initialPower * arrival.initialPower);
+    *variance = arrival.finalPower * arrival.finalPower * (normalized + arrival.addedVariance);
+    const auto correction = weak_noise_correction(table.weakNoise, table.varianceIntegral,
+        arrival.start, arrival.end, normalized, arrival.finalPower, withThird);
+    const double corrected = arrival.energy + correction.mean;
+    if (corrected <= cutoff || corrected >= energy)
+        return arrival.energy;
+    if (withThird)
+        *third += correction.third;
+    return corrected;
 }
 
 template <bool scatter = false>

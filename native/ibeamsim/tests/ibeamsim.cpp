@@ -938,6 +938,24 @@ void tests() {
     auto stragglingSettings = rangeSettings;
     stragglingSettings.straggling.model = sim::StragglingModel::bohr;
     stragglingSettings.straggling.nuclearModel = sim::NuclearStragglingModel::bohr;
+    // Exercise the default correction and the range-cache key on the same thread.
+    auto curvedSettings = stragglingSettings;
+    std::vector<sim::ElementStoppingTable> curvedTables{{h, "Cu", {}}};
+    for (double energy = 0.; energy <= 4000.; energy += 4.)
+        curvedTables.front().points.push_back({energy, {.3 + 1e-7 * energy * energy, 0.}});
+    curvedSettings.stopping.electronic =
+        std::make_shared<sim::ElementalStoppingPower>(std::move(curvedTables), "curved stopping fixture");
+    auto localSettings = curvedSettings;
+    localSettings.transport.quadraticCorrection = false;
+    Simulator corrected(curvedSettings), local(localSettings);
+    ibeamcore::simulation::Result correctedResult, localResult, repeatedCorrection;
+    corrected.simulate(experiment, correctedResult);
+    local.simulate(experiment, localResult);
+    corrected.simulate(experiment, repeatedCorrection);
+    const auto &detector = experiment.setup.measurements.front().detector;
+    require(centroid(correctedResult.spectra[0].counts, detector) < centroid(localResult.spectra[0].counts, detector) &&
+            correctedResult.spectra[0].counts == repeatedCorrection.spectra[0].counts,
+            "default quadratic correction shifts the Gaussian spectrum and invalidates the range cache");
     auto directStragglingSettings = stragglingSettings;
     directStragglingSettings.transport.outgoing.mode = sim::StepMode::fixed;
     Simulator directStraggling(directStragglingSettings, 4);

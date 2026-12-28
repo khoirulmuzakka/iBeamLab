@@ -115,7 +115,8 @@ _STEP = _section({
     "mode": _choices("adaptive", "fixed"),
     "adaptive_max_energy_loss_kev": _positive, "fixed_energy_loss_kev": _positive,
 })
-_TRANSPORT = _section({"cutoff_kev": _number, "incident": _STEP, "outgoing": _STEP})
+_TRANSPORT = _section({"cutoff_kev": _number, "incident": _STEP, "outgoing": _STEP,
+                       "gridding_quadratic_deviation": _boolean, "quadratic_correction": _boolean})
 
 
 def load_transport_settings(path, settings=None):
@@ -284,7 +285,12 @@ _OTHER_CALCULATION_TABLES = {
                             "nuclear_model": _choices("none", "bohr"),
                             "distribution": _choices("gaussian", "asymmetric_gaussian")}),
     "scattering": _section({_SMALL_ANGLE_MODEL_KEY: _small_angle_model, "dual": _disabled}),
-    "detector_response": _section({"evaluation": _choices("lookup", "analytic")}),
+    "detector_response": _section({
+        "evaluation": _choices("lookup", "analytic"),
+        "assembly": _choices("individual", "batched", "grouped"),
+        "group_width_kev": _number,
+        "group_width_fwhm_fraction": lambda value, path: _number(value, path, maximum=1, positive=True),
+    }),
     "pileup": _section({
         "model": _choices("none", "pair_sum", "accurate"), "resolving_time_s": _number,
         "pulse_rise_time_s": _positive, "reject_overlaps": _boolean, "live_time_correction": _boolean,
@@ -408,6 +414,10 @@ _DOCUMENT = _section({
 def _apply_transport(n, transport, settings):
     if "cutoff_kev" in transport:
         settings.transport.cutoffKeV = _number(transport["cutoff_kev"], "transport.cutoff_kev")
+    for key in ("gridding_quadratic_deviation", "quadratic_correction"):
+        if key in transport:
+            settings.transport.quadraticCorrection = _boolean(transport[key], f"transport.{key}")
+            break
     for direction in ("incident", "outgoing"):
         data = transport.get(direction, {})
         field = f"transport.{direction}"
@@ -731,6 +741,9 @@ def _build_project(path, document, batch_workers):
     settings.scattering.smallAngleModel = getattr(n.SmallAngleScatteringModel, model.lower())
     response = calculation.get("detector_response", {})
     settings.detectorResponse.evaluation = getattr(n.GaussianEvaluation, response.get("evaluation", "lookup"))
+    settings.detectorResponse.assembly = getattr(n.SpectrumAssembly, response.get("assembly", "individual"))
+    settings.detectorResponse.groupWidthKeV = response.get("group_width_kev", 0.0)
+    settings.detectorResponse.groupWidthFwhmFraction = response.get("group_width_fwhm_fraction", 0.4)
     options = n.MeasurementCalculation()
     options.measurement = measurement.label
     product = calculation.get("detected_product", "scattered_projectile")
@@ -860,7 +873,10 @@ def dump_project(project, path):
                 section[key] = os.path.relpath(asset, path.parent)
             except ValueError:  # Source and destination may be on different Windows drives.
                 section[key] = str(asset)
-    transport = {"cutoff_kev": settings.transport.cutoffKeV}
+    transport = {
+        "cutoff_kev": settings.transport.cutoffKeV,
+        "gridding_quadratic_deviation": settings.transport.quadraticCorrection,
+    }
     for direction in ("incident", "outgoing"):
         steps = getattr(settings.transport, direction)
         transport[direction] = {
@@ -890,7 +906,12 @@ def dump_project(project, path):
                 _SMALL_ANGLE_MODEL_KEY: _SMALL_ANGLE_MODELS[settings.scattering.smallAngleModel.name],
                 "dual": settings.scattering.dual,
             },
-            "detector_response": {"evaluation": settings.detectorResponse.evaluation.name},
+            "detector_response": {
+                "evaluation": settings.detectorResponse.evaluation.name,
+                "assembly": settings.detectorResponse.assembly.name,
+                "group_width_kev": settings.detectorResponse.groupWidthKeV,
+                "group_width_fwhm_fraction": settings.detectorResponse.groupWidthFwhmFraction,
+            },
             "detected_product": "scattered_projectile" if options.detected == engine().DetectedProduct.first
                                 else "target_recoil",
         },

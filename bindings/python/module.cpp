@@ -832,6 +832,10 @@ reuse_target_topology : bool, default=True
     py::enum_<ibeamsim::GaussianEvaluation>(m, "GaussianEvaluation")
         .value("lookup", ibeamsim::GaussianEvaluation::lookup)
         .value("analytic", ibeamsim::GaussianEvaluation::analytic);
+    py::enum_<ibeamsim::SpectrumAssembly>(m, "SpectrumAssembly")
+        .value("individual", ibeamsim::SpectrumAssembly::individual)
+        .value("batched", ibeamsim::SpectrumAssembly::batched)
+        .value("grouped", ibeamsim::SpectrumAssembly::grouped);
     py::enum_<ibeamsim::CrossSectionWeighting>(m, "CrossSectionWeighting")
         .value("fast", ibeamsim::CrossSectionWeighting::fast)
         .value("gaussian_analytic", ibeamsim::CrossSectionWeighting::gaussian_analytic)
@@ -850,7 +854,8 @@ reuse_target_topology : bool, default=True
         .def(py::init<>())
         FIELD(ibeamsim::TransportSettings, cutoffKeV)
         FIELD(ibeamsim::TransportSettings, incident)
-        FIELD(ibeamsim::TransportSettings, outgoing);
+        FIELD(ibeamsim::TransportSettings, outgoing)
+        FIELD(ibeamsim::TransportSettings, quadraticCorrection);
     py::class_<ibeamsim::StoppingSettings>(m, "StoppingSettings")
         .def(py::init<>())
         FIELD(ibeamsim::StoppingSettings, nuclear)
@@ -883,7 +888,10 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::ScatteringSettings, dual);
     py::class_<ibeamsim::DetectorResponseSettings>(m, "DetectorResponseSettings")
         .def(py::init<>())
-        FIELD(ibeamsim::DetectorResponseSettings, evaluation);
+        FIELD(ibeamsim::DetectorResponseSettings, evaluation)
+        FIELD(ibeamsim::DetectorResponseSettings, assembly)
+        FIELD(ibeamsim::DetectorResponseSettings, groupWidthKeV)
+        FIELD(ibeamsim::DetectorResponseSettings, groupWidthFwhmFraction);
     py::class_<ibeamsim::PileupSettings>(m, "PileupSettings")
         .def(py::init<>())
         FIELD(ibeamsim::PileupSettings, resolvingTimeS)
