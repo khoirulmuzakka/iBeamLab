@@ -63,6 +63,12 @@ def _boolean(value, path):
     return value
 
 
+def _cumulant_order(value, path):
+    if type(value) is not int or value not in (2, 3, 4):
+        raise ValueError(f"{path} must be 2, 3, or 4")
+    return value
+
+
 def _choices(*values):
     return lambda value, path: _choice(value, values, path)
 
@@ -116,7 +122,9 @@ _STEP = _section({
     "adaptive_max_energy_loss_kev": _positive, "fixed_energy_loss_kev": _positive,
 })
 _TRANSPORT = _section({"cutoff_kev": _number, "incident": _STEP, "outgoing": _STEP,
-                       "gridding_quadratic_deviation": _boolean, "quadratic_correction": _boolean})
+                       "deviation_approximation_order": _choices("linear", "quadratic"),
+                       "cumulant_max_order": _cumulant_order,
+                       "microscopic_third_rate": _choices("free_electron", "zero")})
 
 
 def load_transport_settings(path, settings=None):
@@ -283,11 +291,12 @@ _OTHER_CALCULATION_TABLES = {
                           "electronic_file": _text, "srim_folder": _text, "nuclear_model": _choices("none", "tabulated")}),
     "straggling": _section({"model": _choices("none", "bohr", "chu", "chu_yang"),
                             "nuclear_model": _choices("none", "bohr"),
-                            "distribution": _choices("gaussian", "asymmetric_gaussian")}),
+                            "geometrical": _boolean}),
     "scattering": _section({_SMALL_ANGLE_MODEL_KEY: _small_angle_model, "dual": _disabled}),
     "detector_response": _section({
         "evaluation": _choices("lookup", "analytic"),
-        "assembly": _choices("individual", "batched", "grouped"),
+        "assembly": _choices("batched", "grouped"),
+        "reconstruction": _choices("automatic", "gaussian", "two_piece_normal", "gaussian_mixture"),
         "group_width_kev": _number,
         "group_width_fwhm_fraction": lambda value, path: _number(value, path, maximum=1, positive=True),
     }),
@@ -298,6 +307,8 @@ _OTHER_CALCULATION_TABLES = {
     "cross_section": _section({
         "default_elastic": _choices("rutherford"), "include_elastic": _boolean, "r33_folder": _text,
         "weighting": _choices("fast", "gaussian_analytic", "gaussian_lookup"),
+        "weighting_tolerance": lambda value, path: _number(value, path, maximum=1),
+        "reaction_sampling_tolerance": lambda value, path: _number(value, path, maximum=1),
         "rutherford_screening": _choices("none", "lecuyer", "andersen", "universal"),
         "elements": _cross_elements, "natural_targets": _unsupported,
     }),
@@ -414,10 +425,13 @@ _DOCUMENT = _section({
 def _apply_transport(n, transport, settings):
     if "cutoff_kev" in transport:
         settings.transport.cutoffKeV = _number(transport["cutoff_kev"], "transport.cutoff_kev")
-    for key in ("gridding_quadratic_deviation", "quadratic_correction"):
-        if key in transport:
-            settings.transport.quadraticCorrection = _boolean(transport[key], f"transport.{key}")
-            break
+    if "deviation_approximation_order" in transport:
+        settings.transport.deviationApproximationOrder = getattr(
+            n.DeviationApproximationOrder, transport["deviation_approximation_order"])
+    if "cumulant_max_order" in transport:
+        settings.transport.cumulantMaxOrder = _cumulant_order(transport["cumulant_max_order"], "transport.cumulant_max_order")
+    if "microscopic_third_rate" in transport:
+        settings.transport.microscopicThirdRate = getattr(n.MicroscopicThirdRate, transport["microscopic_third_rate"])
     for direction in ("incident", "outgoing"):
         data = transport.get(direction, {})
         field = f"transport.{direction}"
@@ -731,7 +745,7 @@ def _build_project(path, document, batch_workers):
     settings.stopping.nuclear = getattr(n.NuclearStoppingModel, stopping.get("nuclear_model", "none"))
     settings.straggling.model = getattr(n.StragglingModel, straggling.get("model", "none"))
     settings.straggling.nuclearModel = getattr(n.NuclearStragglingModel, straggling.get("nuclear_model", "none"))
-    settings.straggling.distribution = getattr(n.StragglingDistribution, straggling.get("distribution", "gaussian"))
+    settings.straggling.geometrical = straggling.get("geometrical")
     scattering = calculation.get("scattering", {})
     model = scattering.get(_SMALL_ANGLE_MODEL_KEY, "None")
     if model != "None" and not use_srim and settings.stopping.electronic is None:
@@ -741,7 +755,8 @@ def _build_project(path, document, batch_workers):
     settings.scattering.smallAngleModel = getattr(n.SmallAngleScatteringModel, model.lower())
     response = calculation.get("detector_response", {})
     settings.detectorResponse.evaluation = getattr(n.GaussianEvaluation, response.get("evaluation", "lookup"))
-    settings.detectorResponse.assembly = getattr(n.SpectrumAssembly, response.get("assembly", "individual"))
+    settings.detectorResponse.assembly = getattr(n.SpectrumAssembly, response.get("assembly", "grouped"))
+    settings.detectorResponse.reconstruction = getattr(n.SpectrumReconstruction, response.get("reconstruction", "automatic"))
     settings.detectorResponse.groupWidthKeV = response.get("group_width_kev", 0.0)
     settings.detectorResponse.groupWidthFwhmFraction = response.get("group_width_fwhm_fraction", 0.4)
     options = n.MeasurementCalculation()
@@ -751,13 +766,9 @@ def _build_project(path, document, batch_workers):
     convention = document["setup"]["detector"]["calibration"].get("convention", "channel_centers")
     options.calibration = getattr(n.CalibrationConvention, convention)
     pileup = calculation.get("pileup", {})
-    if pileup.get("model") == "pair_sum":
-        time = pileup.get("resolving_time_s", 4.5e-7)
-        if measurement.acquisition.liveTime <= 0:
-            _discard("calculation.pileup.model", "pair_sum requires positive live time")
-            pileup.clear()
-        else:
-            settings.pileup.resolvingTimeS = time
+    settings.pileup.resolvingTimeS = None
+    if pileup.get("model", "pair_sum") == "pair_sum":
+        settings.pileup.resolvingTimeS = pileup.get("resolving_time_s", 4.5e-7)
     elif pileup.get("model") == "accurate":
         settings.pileup.resolvingTimeS = pileup.get("resolving_time_s", 4.5e-7)
         settings.pileup.pulseRiseTimeS = pileup.get("pulse_rise_time_s", 1e-6)
@@ -772,6 +783,8 @@ def _build_project(path, document, batch_workers):
     settings.crossSection.rutherfordScreening = getattr(
         n.RutherfordScreening, cross_section.get("rutherford_screening", "none"))
     settings.crossSection.includeElastic = cross_section.get("include_elastic", True)
+    settings.crossSection.weightingTolerance = cross_section.get("weighting_tolerance", 0.0)
+    settings.crossSection.reactionSamplingTolerance = cross_section.get("reaction_sampling_tolerance", 0.0)
     settings.crossSection.weighting = getattr(n.CrossSectionWeighting, cross_section.get("weighting", "fast"))
     if product == "target_recoil" and "elements" in cross_section:
         _discard("calculation.cross_section.elements", "R33 tables in .isim describe detected ejectiles")
@@ -865,7 +878,9 @@ def dump_project(project, path):
     cross = deepcopy(original.get("cross_section", {}))
     cross.update(rutherford_screening=settings.crossSection.rutherfordScreening.name,
                  include_elastic=settings.crossSection.includeElastic,
-                 weighting=settings.crossSection.weighting.name)
+                 weighting=settings.crossSection.weighting.name,
+                 weighting_tolerance=settings.crossSection.weightingTolerance,
+                 reaction_sampling_tolerance=settings.crossSection.reactionSamplingTolerance)
     for section, key in ((stopping, "electronic_file"), (stopping, "srim_folder"), (cross, "r33_folder")):
         if key in section or (key == "r33_folder" and cross.get("elements")):
             asset = (project._source.parent / section.get(key, ".")).resolve()
@@ -875,7 +890,9 @@ def dump_project(project, path):
                 section[key] = str(asset)
     transport = {
         "cutoff_kev": settings.transport.cutoffKeV,
-        "gridding_quadratic_deviation": settings.transport.quadraticCorrection,
+        "deviation_approximation_order": settings.transport.deviationApproximationOrder.name,
+        "cumulant_max_order": settings.transport.cumulantMaxOrder,
+        "microscopic_third_rate": settings.transport.microscopicThirdRate.name,
     }
     for direction in ("incident", "outgoing"):
         steps = getattr(settings.transport, direction)
@@ -901,7 +918,7 @@ def dump_project(project, path):
             "transport": transport, "stopping": stopping, "cross_section": cross, "pileup": pileup,
             "straggling": {"model": settings.straggling.model.name,
                            "nuclear_model": settings.straggling.nuclearModel.name,
-                           "distribution": settings.straggling.distribution.name},
+                           **({"geometrical": settings.straggling.geometrical} if settings.straggling.geometrical is not None else {})},
             "scattering": {
                 _SMALL_ANGLE_MODEL_KEY: _SMALL_ANGLE_MODELS[settings.scattering.smallAngleModel.name],
                 "dual": settings.scattering.dual,
@@ -909,6 +926,7 @@ def dump_project(project, path):
             "detector_response": {
                 "evaluation": settings.detectorResponse.evaluation.name,
                 "assembly": settings.detectorResponse.assembly.name,
+                "reconstruction": settings.detectorResponse.reconstruction.name,
                 "group_width_kev": settings.detectorResponse.groupWidthKeV,
                 "group_width_fwhm_fraction": settings.detectorResponse.groupWidthFwhmFraction,
             },

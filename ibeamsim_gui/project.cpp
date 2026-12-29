@@ -208,13 +208,6 @@ Project Project::open(const fs::path &path) {
         throw std::invalid_argument("Expected an iBeamSim version 2 project");
     if (project.document.contains("fitting") && !project.document["fitting"].is_table())
         throw std::invalid_argument("Expected a table for fitting settings");
-    if (auto *transport = project.document["calculation"]["transport"].as_table();
-        transport && transport->contains("quadratic_correction")) {
-        if (!transport->contains("gridding_quadratic_deviation"))
-            transport->insert_or_assign("gridding_quadratic_deviation",
-                                        read(*transport, "quadratic_correction", true));
-        transport->erase("quadratic_correction");
-    }
     rebaseAssets(project, project.file.parent_path(), false);
     const auto experiment=project.experiment();
     experiment.validate();
@@ -335,8 +328,15 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     const auto &m = experiment.setup.measurements.front();
     CalculationSettings settings;
     settings.requireCrossSectionCoverage=true;
-    settings.transport.cutoffKeV = read(section({"calculation", "transport"}), "cutoff_kev", 10.);
-    settings.transport.quadraticCorrection = read(section({"calculation", "transport"}), "gridding_quadratic_deviation", true);
+    const auto &transport = section({"calculation", "transport"});
+    settings.transport.cutoffKeV = read(transport, "cutoff_kev", 10.);
+    settings.transport.deviationApproximationOrder = choice(transport, "deviation_approximation_order",
+        DeviationApproximationOrder::quadratic, {{"linear", DeviationApproximationOrder::linear},
+                                                 {"quadratic", DeviationApproximationOrder::quadratic}});
+    settings.transport.cumulantMaxOrder = read(transport, "cumulant_max_order", settings.transport.cumulantMaxOrder);
+    settings.transport.microscopicThirdRate = choice(transport, "microscopic_third_rate",
+        MicroscopicThirdRate::free_electron, {{"free_electron", MicroscopicThirdRate::free_electron},
+                                              {"zero", MicroscopicThirdRate::zero}});
     auto steps = [&](std::string_view direction, StepSettings &step) {
         const auto &data = section({"calculation", "transport", direction});
         step.mode = choice(data, "mode", step.mode, {{"adaptive", StepMode::adaptive}, {"fixed", StepMode::fixed}});
@@ -367,9 +367,6 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
          {"chu", StragglingModel::chu}, {"chu_yang", StragglingModel::chu_yang}});
     settings.straggling.nuclearModel = choice(straggling, "nuclear_model", NuclearStragglingModel::none,
         {{"none", NuclearStragglingModel::none}, {"bohr", NuclearStragglingModel::bohr}});
-    settings.straggling.distribution = choice(straggling, "distribution", StragglingDistribution::gaussian,
-        {{"gaussian", StragglingDistribution::gaussian},
-         {"asymmetric_gaussian", StragglingDistribution::asymmetric_gaussian}});
     settings.straggling.geometrical = straggling["geometrical"].value<bool>();
     const auto &scattering = section({"calculation", "scattering"});
     settings.scattering.smallAngleModel = choice(scattering, "multiple_scattering_small_angle_model",
@@ -377,15 +374,15 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
         {"Amsel", SmallAngleScatteringModel::amsel}, {"Szilagyi", SmallAngleScatteringModel::szilagyi}});
     settings.scattering.dual = read(scattering, "dual", false);
     const auto &response = section({"calculation", "detector_response"});
-    settings.detectorResponse.evaluation = choice(response,
-        "evaluation", GaussianEvaluation::lookup, {{"lookup", GaussianEvaluation::lookup}, {"analytic", GaussianEvaluation::analytic}});
-    settings.detectorResponse.assembly = choice(response, "assembly", SpectrumAssembly::individual,
-        {{"individual", SpectrumAssembly::individual}, {"batched", SpectrumAssembly::batched},
-         {"grouped", SpectrumAssembly::grouped}});
-    settings.detectorResponse.groupWidthKeV = read(response, "group_width_kev", 0.);
+    settings.detectorResponse.assembly = SpectrumAssembly::grouped;
+    settings.detectorResponse.reconstruction = choice(response, "reconstruction", SpectrumReconstruction::automatic,
+        {{"automatic", SpectrumReconstruction::automatic}, {"gaussian", SpectrumReconstruction::gaussian},
+         {"two_piece_normal", SpectrumReconstruction::two_piece_normal},
+         {"gaussian_mixture", SpectrumReconstruction::gaussian_mixture}});
     settings.detectorResponse.groupWidthFwhmFraction = read(response, "group_width_fwhm_fraction", .4);
     const auto &pileup = section({"calculation", "pileup"});
-    const int pileupModel = choice(pileup, "model", 0, {{"none", 0}, {"pair_sum", 1}, {"accurate", 2}});
+    const int pileupModel = choice(pileup, "model", 1, {{"none", 0}, {"pair_sum", 1}, {"accurate", 2}});
+    settings.pileup.resolvingTimeS.reset();
     if (pileupModel != 0)
         settings.pileup.resolvingTimeS = read(pileup, "resolving_time_s", defaultResolvingTimeS);
     if (pileupModel == 2) {
@@ -398,7 +395,7 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
         {{"none", RutherfordScreening::none}, {"lecuyer", RutherfordScreening::lecuyer},
          {"andersen", RutherfordScreening::andersen}, {"universal", RutherfordScreening::universal}});
     settings.crossSection.includeElastic = read(cross, "include_elastic", true);
-    settings.crossSection.weighting = choice(cross, "weighting", CrossSectionWeighting::fast,
+    settings.crossSection.weighting = choice(cross, "weighting", settings.crossSection.weighting,
         {{"fast", CrossSectionWeighting::fast}, {"gaussian_analytic", CrossSectionWeighting::gaussian_analytic},
          {"gaussian_lookup", CrossSectionWeighting::gaussian_lookup}});
     MeasurementCalculation detector;

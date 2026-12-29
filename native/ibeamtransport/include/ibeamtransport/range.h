@@ -25,7 +25,7 @@ struct TransportTable {
     std::size_t failedSteps = 0;
     double maximumEnergy = 0;
     double spacing = 0;
-    std::vector<double> ranges, stoppingPowers, varianceIntegral, thirdIntegral;
+    std::vector<double> ranges, stoppingPowers, varianceIntegral, thirdIntegral, fourthIntegral;
     WeakNoiseIntegrals weakNoise;
 };
 

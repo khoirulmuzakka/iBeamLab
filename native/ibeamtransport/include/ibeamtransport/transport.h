@@ -55,6 +55,9 @@ struct GaussianMixture {
     IBEAMTRANSPORT_API double cdf(double energy) const;
 };
 IBEAMTRANSPORT_API GaussianMixture reconstruct(Cumulants cumulants);
+/// Match mean, variance and skew using a shared-width Gaussian mixture.
+/// The between-component variance is capped at half the total variance.
+IBEAMTRANSPORT_API GaussianMixture reconstruct_third_order(double mean, double variance, double third);
 
 // weak_noise applies the leading stopping-curvature correction to the mean and
 // the stopping-curvature and variance-rate-gradient corrections to skewness.

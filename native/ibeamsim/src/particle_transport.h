@@ -34,7 +34,8 @@ inline double bohr_variance_rate(const ibeamcore::Layer &material, Ion particle)
 }
 
 inline bool has_electronic_skew(const CalculationSettings &settings) {
-    return settings.straggling.distribution == StragglingDistribution::asymmetric_gaussian &&
+    return settings.transport.microscopicThirdRate == MicroscopicThirdRate::free_electron &&
+           settings.transport.cumulantMaxOrder >= 3 &&
            settings.straggling.model != StragglingModel::none;
 }
 
@@ -45,6 +46,17 @@ inline double electronic_third_loss_per_energy(const ibeamcore::Layer &material,
     const double totalMass = particle.massU + electronMassU;
     return bohr_variance_rate(material, particle) *
            (2. * electronMassU * particle.massU / (totalMass * totalMass));
+}
+
+inline double electronic_fourth_loss_per_energy_squared(const ibeamcore::Layer &material, Ion particle) {
+    constexpr double electronMassU = .000548579909065;
+    const double mass = particle.massU + electronMassU;
+    const double transferFraction = 4. * electronMassU * particle.massU / (mass * mass);
+    return bohr_variance_rate(material, particle) * transferFraction * transferFraction / 3.;
+}
+
+inline bool carries_fourth(const CalculationSettings &settings) {
+    return settings.transport.cumulantMaxOrder >= 4;
 }
 
 inline double cube(double value) { return value * value * value; }
@@ -167,7 +179,12 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
     const auto start = oldSize == 0 ? 0 : oldSize - 1;
     const bool withThird = withVariance && has_electronic_skew(settings);
     const double thirdRate = withThird ? electronic_third_loss_per_energy(material, moving) : 0.;
+    const bool withFourth = withVariance && carries_fourth(settings);
+    const double fourthRate = withFourth && settings.straggling.model != StragglingModel::none
+        ? electronic_fourth_loss_per_energy_squared(material, moving) : 0.;
     const auto restore = [&] {
+        if (withFourth)
+            table.fourthIntegral.resize(oldSize);
         table.ranges.resize(oldSize);
         if (withVariance) {
             table.stoppingPowers.resize(oldSize);
@@ -203,6 +220,10 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
             const double energy = settings.transport.cutoffKeV + spacing * static_cast<double>(i);
             return thirdRate * energy / (cube(power) * power);
         };
+        const auto fourthIntegrand = [&](std::size_t i, double power) {
+            const double energy = settings.transport.cutoffKeV + spacing * static_cast<double>(i);
+            return fourthRate * energy * energy / (cube(power) * power * power);
+        };
         if (previous <= 0)
             return false;
         table.ranges.resize(size + 1);
@@ -216,6 +237,9 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
                 table.varianceIntegral[0] = 0;
             }
         }
+        if (withFourth)
+            table.fourthIntegral.resize(size + 1);
+        double previousFourthRate = withFourth ? fourthIntegrand(start, previous) : 0.;
         double previousVarianceRate = withVariance ? integrand(start, previous) : 0.;
         double previousThirdRate = withThird ? thirdIntegrand(start, previous) : 0.;
         for (std::size_t i = start + 1; i <= size; ++i) {
@@ -244,9 +268,16 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
                     return false;
                 previousThirdRate = nextRate;
             }
+            if (withFourth) {
+                const double nextRate = fourthIntegrand(i, next);
+                table.fourthIntegral[i] = table.fourthIntegral[i - 1] + spacing * .5 * (previousFourthRate + nextRate);
+                if (!std::isfinite(table.fourthIntegral[i]))
+                    return false;
+                previousFourthRate = nextRate;
+            }
             previous = next;
         }
-        if (withVariance && settings.transport.quadraticCorrection && size >= 3) {
+        if (withVariance && settings.transport.uses_quadratic_deviation() && size >= 3) {
             thread_local std::vector<double> varianceRates;
             varianceRates.resize(size + 1);
             for (std::size_t i = 0; i <= size; ++i) {
@@ -285,15 +316,21 @@ struct SegmentPowers {
 
 template <bool scatter = false>
 double range_transport(const TransportTable &table, double cutoff, double energy, double distance,
-                       double *variance, SegmentPowers *powers = nullptr, double *third = nullptr) {
+                       double *variance, SegmentPowers *powers = nullptr, double *third = nullptr, double *fourth = nullptr) {
     const bool needPowers = powers && (!scatter || table.hasVariance);
     const bool withThird = third && table.hasVariance;
     const auto arrival = range_arrival(table, cutoff, energy, distance,
-                                       variance != nullptr || withThird, withThird && !table.thirdIntegral.empty(), needPowers);
+                                       variance != nullptr || withThird || fourth, withThird && !table.thirdIntegral.empty(), needPowers);
     if (arrival.energy <= cutoff)
         return arrival.energy;
     if (withThird)
         *third = cube(arrival.finalPower) * (*third / cube(arrival.initialPower) - arrival.addedThird);
+    if (fourth && !table.fourthIntegral.empty()) {
+        const double ratio = arrival.finalPower / arrival.initialPower;
+        const double power2 = arrival.finalPower * arrival.finalPower;
+        *fourth = ratio * ratio * ratio * ratio * *fourth +
+                  power2 * power2 * integral_difference(table.fourthIntegral, arrival.start, arrival.end);
+    }
     if (needPowers)
         *powers = {arrival.initialPower, arrival.finalPower, true};
     if (!variance)
@@ -314,7 +351,7 @@ template <bool scatter = false>
 double transport(const IBeamEngine &simulator, const CalculationSettings &settings, Ion moving,
                  const ibeamcore::Layer &material, double energy, double distance,
                  TransportTable *table, std::size_t rangeSteps, double rangeSpacing, double *variance,
-                 bool buildVariance, SegmentPowers *powers = nullptr, double *third = nullptr) {
+                 bool buildVariance, SegmentPowers *powers = nullptr, double *third = nullptr, double *fourth = nullptr) {
     if (distance <= 0 || energy <= settings.transport.cutoffKeV)
         return energy;
     const double maximumEnergy = settings.transport.cutoffKeV + static_cast<double>(rangeSteps) * rangeSpacing;
@@ -323,13 +360,15 @@ double transport(const IBeamEngine &simulator, const CalculationSettings &settin
             build_ranges(*table, simulator, settings, moving, material, rangeSteps,
                          rangeSpacing, buildVariance);
         if (!table->ranges.empty() && energy <= std::min(maximumEnergy, table->maximumEnergy))
-            return range_transport<scatter>(*table, settings.transport.cutoffKeV, energy, distance, variance, powers, third);
+            return range_transport<scatter>(*table, settings.transport.cutoffKeV, energy, distance, variance, powers, third, fourth);
     }
     const double rate = variance ? constant_variance_rate(settings, material, moving) : 0.;
     const double poreRate = variance && layer_geometry::porous(material)
         ? layer_geometry::pore_path_variance_rate(material) : 0.;
     const double initialDistance = distance;
     const double thirdRate = third && has_electronic_skew(settings) ? electronic_third_loss_per_energy(material, moving) : 0.;
+    const double fourthRate = fourth && settings.straggling.model != StragglingModel::none
+        ? electronic_fourth_loss_per_energy_squared(material, moving) : 0.;
     while (distance > 0 && energy > settings.transport.cutoffKeV) {
         if (simulator.stopped())
             throw std::runtime_error("simulation cancelled");
@@ -338,13 +377,18 @@ double transport(const IBeamEngine &simulator, const CalculationSettings &settin
         if (distance - step == distance)
             throw std::runtime_error("outgoing transport step is too small");
         const double end = advance(settings, moving, material, energy, power, step);
-        const double finalPower = third && end > settings.transport.cutoffKeV
+        const double finalPower = (third || fourth) && end > settings.transport.cutoffKeV
             ? stopping(settings, moving, material, end) : -1.;
         if (variance)
             *variance = propagated_variance(settings, moving, material, *variance,
                                              power, energy, end, step, rate, finalPower);
         if (third && finalPower >= 0.)
             *third = propagate_third(*third, thirdRate, energy, end, step, power, finalPower);
+        if (fourth && finalPower >= 0.) {
+            const double ratio = power > 0. ? finalPower / power : 1.;
+            const double mid = std::midpoint(energy, end);
+            *fourth = ratio * ratio * ratio * ratio * *fourth + fourthRate * mid * mid * step;
+        }
         energy = end;
         distance -= step;
     }

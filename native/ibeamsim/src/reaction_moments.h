@@ -18,12 +18,22 @@ namespace ibeamsim::reaction_moments {
 
 struct WeightedReaction {
     double crossSection, energy, variance;
-    double third = 0.;
+    double third = 0., fourth = 0.;
 };
 
 inline double density(double z) {
     return std::exp(-.5 * z * z) / std::sqrt(2. * std::numbers::pi);
 }
+
+// Five-node rules for the normalized Gaussian and half-Gaussian measures.
+inline constexpr std::array normalNodes{0., -1.355626179974266, 1.355626179974266,
+                                        -2.8569700138728056, 2.8569700138728056};
+inline constexpr std::array normalWeights{8. / 15., .2220759220056126, .2220759220056126,
+                                          .0112574113277207, .0112574113277207};
+inline constexpr std::array halfNormalNodes{.14176381083524228, .6828020588868026, 1.500409626600604,
+                                            2.516917481027523, 3.77561130386696};
+inline constexpr std::array halfNormalWeights{.28029632692782624, .44269820221503053, .23855988461149932,
+                                              .037514838915789585, .0009307473298542767};
 
 inline double probability(double low, double high) {
     const double scale = 1. / std::numbers::sqrt2;
@@ -185,22 +195,14 @@ inline WeightedReaction integrate(const DifferentialCrossSection &provider, Cros
         sigma < .03 * mean && !provider.linear_ordinate_table(at(std::midpoint(low, high)))) {
         if (half != 0) {
             // Five-point quadrature for the normalized half-normal measure.
-            constexpr std::array abscissae{.14176381083524228, .6828020588868026, 1.500409626600604,
-                                       2.516917481027523, 3.77561130386696};
-            constexpr std::array masses{.28029632692782624, .44269820221503053, .23855988461149932,
-                                        .037514838915789585, .0009307473298542767};
-            for (std::size_t i = 0; i < abscissae.size(); ++i) {
-                const double z = half * abscissae[i];
-                accumulate(z, masses[i] * value(at(std::fma(sigma, z, mean))));
+            for (std::size_t i = 0; i < halfNormalNodes.size(); ++i) {
+                const double z = half * halfNormalNodes[i];
+                accumulate(z, halfNormalWeights[i] * value(at(std::fma(sigma, z, mean))));
             }
         } else {
             // Five-point normal quadrature on a smooth, untruncated interval.
-            constexpr std::array abscissae{0., -1.355626179974266, 1.355626179974266,
-                                       -2.8569700138728056, 2.8569700138728056};
-            constexpr std::array masses{8. / 15., .2220759220056126, .2220759220056126,
-                                        .0112574113277207, .0112574113277207};
-            for (std::size_t i = 0; i < abscissae.size(); ++i)
-                accumulate(abscissae[i], masses[i] * value(at(std::fma(sigma, abscissae[i], mean))));
+            for (std::size_t i = 0; i < normalNodes.size(); ++i)
+                accumulate(normalNodes[i], normalWeights[i] * value(at(std::fma(sigma, normalNodes[i], mean))));
         }
         if (!(w0 > 0.))
             return {0., mean, 0.};

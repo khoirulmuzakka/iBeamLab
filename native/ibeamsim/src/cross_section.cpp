@@ -1,3 +1,4 @@
+#include "rutherford_screening.h"
 #include <ibeamsim/cross_section.h>
 #include <algorithm>
 #include <array>
@@ -148,11 +149,10 @@ double screening_factor(RutherfordScreening screening, DetectedProduct detected,
         return 1.;
     case RutherfordScreening::lecuyer:
         if (detected == DetectedProduct::first)
-            return std::max(0., 1. - 0.04873 * z1 * std::pow(z2, 4. / 3.) / energyCM);
+            return std::max(0., 1. - rutherford_screening::lecuyer_potential(z1, z2) / energyCM);
         [[fallthrough]]; // For recoil detection, use Andersen as in SIMNRA.
     case RutherfordScreening::andersen: {
-        const double v = 0.04873 * z1 * z2 *
-                         std::sqrt(std::pow(z1, 2. / 3.) + std::pow(z2, 2. / 3.)) / energyCM;
+        const double v = rutherford_screening::andersen_potential(z1, z2) / energyCM;
         return square((1. + v / 2.) / (1. + v + square(v / 2.) / sineSquared));
     }
     case RutherfordScreening::universal:

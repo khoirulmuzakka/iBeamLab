@@ -81,6 +81,37 @@ double GaussianMixture::cdf(double energy) const {
     return sum;
 }
 
+static GaussianMixture common_width_mixture(double mean, double sigma, double skew, double d) {
+    const double offset = skew / d;
+    const double root = std::hypot(offset, 2. * std::sqrt(d));
+    const double major = .5 * std::abs(offset) + .5 * root;
+    const double minor = d / major;
+    const double first = skew < 0. ? -major : -minor;
+    const double second = skew < 0. ? minor : major;
+    return {sigma * std::sqrt(1. - d), {mean + sigma * first, mean + sigma * second},
+            {second / root, -first / root}, true};
+}
+
+GaussianMixture reconstruct_third_order(double mean, double variance, double third) {
+    if (!(variance >= 0.) || !std::isfinite(variance) || !std::isfinite(mean) || !std::isfinite(third))
+        throw std::domain_error("invalid energy cumulants");
+    const double sigma = std::sqrt(variance);
+    if (sigma == 0. || third == 0.)
+        return {sigma, {mean, mean}, {1., 0.}, third == 0.};
+    const double skew = third / variance / sigma;
+    if (!std::isfinite(skew) || std::abs(skew) > std::numeric_limits<double>::max() * .25)
+        return {sigma, {mean, mean}, {1., 0.}, false};
+    // At small skew this gives zero fourth cumulant. Capping the separation
+    // variance retains a nonzero component width for larger skew.
+    const double scale = std::cbrt(std::abs(skew));
+    const double d = std::min(.5, std::cbrt(.5) * scale * scale);
+    if (!(d > 0.))
+        return {sigma, {mean, mean}, {1., 0.}, false};
+    const auto mixture = common_width_mixture(mean, sigma, skew, d);
+    return std::isfinite(mixture.centers[0]) && std::isfinite(mixture.centers[1])
+        ? mixture : GaussianMixture{sigma, {mean, mean}, {1., 0.}, false};
+}
+
 GaussianMixture reconstruct(Cumulants c) {
     if (!(c.variance >= 0) || !std::isfinite(c.variance) || !std::isfinite(c.mean) ||
         !std::isfinite(c.third) || !std::isfinite(c.fourth))
@@ -104,15 +135,7 @@ GaussianMixture reconstruct(Cumulants c) {
         else
             high = d;
     }
-    const double d = (low + high) * .5;
-    const double offset = skew / d;
-    const double root = std::hypot(offset, 2. * std::sqrt(d));
-    const double major = .5 * (std::abs(offset) + root);
-    const double minor = d / major;
-    const double first = skew < 0. ? -major : -minor;
-    const double second = skew < 0. ? minor : major;
-    return {sigma * std::sqrt(1. - d), {c.mean + sigma * first, c.mean + sigma * second},
-            {second / root, -first / root}, true};
+    return common_width_mixture(c.mean, sigma, skew, (low + high) * .5);
 }
 
 CumulantTable::CumulantTable(EnergyGrid grid, const MomentRates &rates, CumulantModel model) : grid_(grid) {

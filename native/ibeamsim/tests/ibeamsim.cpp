@@ -100,6 +100,7 @@ void test_gaussian_reaction() {
     measurement.beam.spread = sigma * 2.3548200450309493;
     sim::CalculationSettings settings;
     settings.crossSection.provider = table;
+    settings.crossSection.weighting = sim::CrossSectionWeighting::fast;
     ibeamcore::simulation::Result spectrum;
     Simulator(settings).simulate(experiment, spectrum);
     require(!spectrum.failure && total(spectrum.spectra.at(0).counts) == 0.,
@@ -123,59 +124,6 @@ void test_gaussian_reaction() {
         difference += std::abs(analytic[i] - cachedCounts[i]);
     require(difference < .002 * area, "Gaussian lookup reproduces the resonance spectrum");
 
-    sim::reaction_moments::Lookup lookup;
-    lookup.prepare(table);
-    auto &surface = lookup.surface(query, 0, 10., *table);
-    const auto evaluate = [&](double energy, double v, double upper) {
-        return lookup.evaluate(surface, *table, energy, v, upper, surface.knots);
-    };
-    const auto cached = evaluate(mean + .15, sigma * sigma, 3000.);
-    auto shifted = query;
-    shifted.energyKeV += .15;
-    const auto reference = sim::reaction_moments::integrate(*table, shifted, 0, sigma * sigma, 10., 3000., surface.knots);
-    require(std::abs(cached.crossSection / reference.crossSection - 1.) < .002 &&
-            std::abs(cached.energy - reference.energy) < .04 &&
-            std::abs(std::sqrt(cached.variance) - std::sqrt(reference.variance)) < .04,
-            "Gaussian lookup interpolates off-grid Gaussian moments");
-    const auto truncated = evaluate(mean + .15, sigma * sigma, 1738.);
-    const auto exactTruncated = sim::reaction_moments::integrate(*table, shifted, 0, sigma * sigma, 10., 1738., surface.knots);
-    require(truncated.crossSection == exactTruncated.crossSection && truncated.energy == exactTruncated.energy &&
-            truncated.variance == exactTruncated.variance && truncated.crossSection != cached.crossSection,
-            "Gaussian lookup uses analytic weighting at the physical support boundary");
-}
-
-void test_gaussian_lookup_reuse() {
-    class Constant final : public sim::DifferentialCrossSection {
-    public:
-        explicit Constant(double rate) : rate_(rate) {}
-        double mb_per_sr(const sim::CrossSectionQuery &) const override {
-            ++evaluations;
-            return rate_;
-        }
-        std::string provenance() const override { return "lookup fixture"; }
-        mutable std::size_t evaluations = 0;
-    private:
-        double rate_;
-    };
-    const auto p = sim::ion("1H"), cu = sim::ion("Cu", 63);
-    const sim::CrossSectionQuery query{{p, cu, p, cu}, sim::DetectedProduct::first, 1700.2, -1., {}};
-    sim::reaction_moments::Lookup lookup;
-    const auto provider = std::make_shared<Constant>(10.);
-    lookup.prepare(provider);
-    auto &surface = lookup.surface(query, 0, 10., *provider);
-    const auto first = lookup.evaluate(surface, *provider, query.energyKeV, 81., 3000., surface.knots);
-    const auto initialEvaluations = provider->evaluations;
-    lookup.prepare(provider);
-    const auto next = lookup.evaluate(surface, *provider, 1700.21, 81., 3100., surface.knots);
-    require(initialEvaluations > 0 && provider->evaluations == initialEvaluations &&
-            std::abs(first.crossSection - 10.) < 1e-8 && std::abs(next.crossSection - 10.) < 1e-8,
-            "Gaussian lookup reuses a populated interior cell across beam settings");
-    const auto other = std::make_shared<Constant>(20.);
-    lookup.prepare(other);
-    auto &replacement = lookup.surface(query, 0, 10., *other);
-    const auto changed = lookup.evaluate(replacement, *other, query.energyKeV, 81., 3000., replacement.knots);
-    require(other->evaluations > 0 && std::abs(changed.crossSection - 20.) < 1e-8,
-            "Gaussian lookup invalidates cached moments when the provider changes");
 }
 
 void test_asymmetric_straggling() {
@@ -256,8 +204,9 @@ void test_asymmetric_straggling() {
             std::abs(surface.front().energyKeV - mean) < 1e-8,
             "surface edge uses the selected isotope, geometry and detector foil stopping");
     ibeamcore::simulation::Result gaussian, asymmetric;
+    settings.transport.cumulantMaxOrder = 2;
     Simulator(settings).simulate(experiment, gaussian);
-    settings.straggling.distribution = sim::StragglingDistribution::asymmetric_gaussian;
+    settings.transport.cumulantMaxOrder = 3;
     Simulator(settings).simulate(experiment, asymmetric);
     require(!gaussian.failure && !asymmetric.failure, "Gaussian and asymmetric foil transport complete");
     const auto &symmetricCounts = gaussian.spectra.at(0).counts;
@@ -406,6 +355,8 @@ void test_material_transport() {
     settings.transport.incident.mode = sim::StepMode::fixed;
     settings.transport.incident.fixedEnergyLossKeV = 128.;
     settings.crossSection.provider = std::make_shared<NarrowCrossSectionFixture>();
+    settings.crossSection.weighting = sim::CrossSectionWeighting::fast;
+    settings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
     Simulator(settings, 1).simulate(copper(400.), result);
     require(std::abs(total(result.spectra[0].counts) - 120.) < 1e-8,
             "energy-driven bricks respect a reaction window narrower than the fixed step");
@@ -524,7 +475,6 @@ void tests() {
     test_geometrical_straggling();
     test_dominant_surface_edges();
     test_gaussian_reaction();
-    test_gaussian_lookup_reuse();
     {
         const auto projectile = sim::ion("1H"), target = sim::ion("Cu", 63);
         const sim::ReactionChannel channel{projectile, target, projectile, target};
@@ -560,6 +510,7 @@ void tests() {
     sim::CalculationSettings settings;
     settings.channels = 1200;
     settings.detectorResponse.evaluation = sim::GaussianEvaluation::analytic;
+    settings.pileup.resolvingTimeS.reset();
     Simulator simulator(settings, 4);
     ibeamcore::simulation::Result r;
     simulator.simulate(experiment, r);
@@ -757,6 +708,20 @@ void tests() {
     pileup.measurements = {{"RBS", sim::DetectedProduct::first, {}, 1e-6}};
     measurement.acquisition.realTime = 100;
     measurement.acquisition.liveTime = 90;
+    const sim::CalculationSettings cumulantDefaults;
+    require(cumulantDefaults.transport.cumulantMaxOrder == 2 &&
+            cumulantDefaults.crossSection.weighting == sim::CrossSectionWeighting::fast &&
+            cumulantDefaults.transport.deviationApproximationOrder == sim::DeviationApproximationOrder::quadratic &&
+            cumulantDefaults.detectorResponse.assembly == sim::SpectrumAssembly::grouped &&
+            cumulantDefaults.pileup.resolvingTimeS == 4.5e-7,
+            "native cumulant defaults select quadratic propagation, grouped assembly, and pair-sum pileup");
+    auto nativeProfile = cumulantDefaults;
+    nativeProfile.channels = settings.channels;
+    Simulator nativeCumulant(nativeProfile);
+    ibeamcore::simulation::Result nativeResult;
+    nativeCumulant.simulate(experiment, nativeResult);
+    require(!nativeResult.failure && nativeResult.spectra[0].counts.size() == 2 * nativeProfile.channels - 1,
+            "native cumulant defaults apply pair-sum pileup");
     Simulator pileupSimulator(pileup);
     ibeamcore::simulation::Result piled;
     pileupSimulator.simulate(experiment, piled);
@@ -946,7 +911,7 @@ void tests() {
     curvedSettings.stopping.electronic =
         std::make_shared<sim::ElementalStoppingPower>(std::move(curvedTables), "curved stopping fixture");
     auto localSettings = curvedSettings;
-    localSettings.transport.quadraticCorrection = false;
+    localSettings.transport.deviationApproximationOrder = sim::DeviationApproximationOrder::linear;
     Simulator corrected(curvedSettings), local(localSettings);
     ibeamcore::simulation::Result correctedResult, localResult, repeatedCorrection;
     corrected.simulate(experiment, correctedResult);

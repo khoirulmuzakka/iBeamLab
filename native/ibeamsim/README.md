@@ -207,44 +207,17 @@ Omitted transport keys inherit the native defaults.
   scattering are unsupported. The project reader warns and uses defaults
   when it discards these settings.
 
-The asymmetric option uses the two-piece normal in section 4.10 of the
-SIMNRA guide. Its electronic source uses the nonrelativistic free-electron
-Coulomb third moment, with the selected Bohr, Chu, or Chu–Yang model still
-supplying the electronic variance. Detector resolution, porosity, nuclear
-straggling, and small-angle scattering contribute variance symmetrically in
-this implementation. With asymmetric straggling selected, both accurate
-cross-section weighting options integrate the two halves directly. The
-Gaussian lookup cache represents only symmetric incident distributions.
+Cumulant order 3 and 4 can carry electronic energy-loss skewness. The
+microscopic third rate defaults to the free-electron model. Geometry, porosity,
+nuclear straggling, and small-angle scattering supply additional variance.
 
 ### Cross-section weighting
 
-Choose **Gaussian Analytic** or **Gaussian Lookup** under **Calculation → Straggling**,
-or set `calculation.cross_section.weighting` to `"gaussian_analytic"` or
-`"gaussian_lookup"`. `"fast"` is the default.
-Gaussian weighting evaluates the reaction probability and the
-conditional incident energy and variance using the local beam-energy
-distribution. It splits integration at R33 selection boundaries, tabulated
-knots, and kinematic thresholds. Absolute linear segments use Gaussian
-moment integrals, while nonlinear conversions, including Rutherford ratios,
-use numerical quadrature. Screened Rutherford uses the same universal
-screening lookup as deterministic brick averaging.
-
-The calculation uses the physical incident-energy support within eight
-standard deviations. A monoenergetic beam is bounded above by its original
-energy. Selected reaction moments are propagated only along the detected
-particle's path. The current detector approximation transports the
-conditional mean and variance with local kinematic derivatives and
-represents each resolved depth interval with a Gaussian response. Strongly
-multimodal reaction-energy distributions and acceptance at the outgoing
-cutoff remain approximations.
-
-Gaussian Lookup lazily builds cells in incident mean energy and standard
-deviation for each reaction branch, detector angle, and active cross-section
-provider. It interpolates the cross-section integral and raw first and second
-moments before reconstructing the conditional mean and variance. Cells are
-checked against analytic weighting at their centers. Cells crossing a physical
-energy limit or failing the accuracy check use analytic weighting. Each worker
-keeps its own bounded cache, which can be reused by subsequent fit candidates.
+Set `calculation.cross_section.weighting` to `fast` (the default),
+`gaussian_analytic`, or `gaussian_lookup`. Both weighted modes condition the incident
+cumulants on the cross section, with a quadratic approximation in eligible
+smooth regions and quadrature near sharp features and physical limits.
+Gaussian Lookup enables smooth-brick reuse by default.
 
 To run a project directly from Python, pass its path to
 `ibeamlab.ibeamsim.load_project("isim/template.isim")` and call
@@ -318,22 +291,42 @@ Projects can select the assembly method in the Detector response settings or in 
 
 ```toml
 [calculation.detector_response]
-assembly = "individual"
+assembly = "grouped"
 group_width_fwhm_fraction = 0.4
 # group_width_kev = 8.0  # Optional absolute override.
 ```
 
-- **Individual** is the default. Each contribution is deposited as soon as its outgoing transport finishes.
-- **Batched** buffers contribution intervals and response moments and deposits them in the original order after transport. It uses the same deposition kernels and retains the original spectrum. There is no separate SIMD kernel across contributions.
-- **Grouped** streams contributions into bins of their detected mean energy, subdivided by power-of-two width class and by element when elemental spectra are requested. It accumulates yield and the first three moments about the bin center. The finite brick interval adds its width squared divided by 12 to the variance. Multi-contribution bins use the existing Gaussian or two-piece response from the accumulated moments. This path does not use a fourth cumulant. Singleton groups and contributions with a standard deviation below the effective group width use the individual response. Detector variance is already included in the contribution moments.
+Batched assembly deposits one response per contribution. Grouped assembly
+pools compatible contributions by detected mean energy, width class, and
+destination spectrum. It accumulates yield-weighted moments through the
+configured order and adds detector resolution in the final response pass.
+Zero absolute width uses FWHM scaling. With zero FWHM and no override,
+contributions use the batched pass.
 
-The default group width is 40% of each detector's FWHM. A positive `group_width_kev` overrides it, and zero selects FWHM scaling. With zero FWHM and no override, grouped assembly deposits individually.
+Run `ibeamsim_assembly_benchmark` from a standalone Release build to compare
+grouped assembly to the batched reference.
 
-The Release benchmark below uses 15 warm runs per mode, one worker, automatic channel sizing, and 1 keV detector channels. Timings are end to end. Error is the sum of absolute channel differences divided by the individual spectrum's total counts. The smooth fixture has a thick Cu/Ni layer. The resonance fixture has a sharp Cu resonance with Gaussian cross-section weighting. Both use a fine 0.25 keV incident step.
+### Cumulant-first calculation
 
-| Fixture with elemental spectra | Individual | Batched | Grouped at 2 keV | Grouped at 8 keV |
-| --- | ---: | ---: | ---: | ---: |
-| Thick smooth | 27.96 ms | 23.64 ms, exact | 12.89 ms, 0.00214% error | 8.57 ms, 0.00287% error |
-| Sharp resonance | 5.74 ms | 5.41 ms, exact | 5.40 ms, 0.00409% error | 3.72 ms, 0.0293% error |
+Native and project defaults select order 2, quadratic deviation, grouped
+assembly, fast weighting, and pair-sum pileup with a 450 ns
+resolving time. Pair-sum is skipped when both acquisition times are absent.
+Set the cumulant order to 3 or 4 to propagate higher moments.
 
-With 16 keV groups these fixtures fell back to individual deposition because their contributions were narrower than the grouping width. Group width affects both error and the fraction of contributions eligible for grouping. Run `ibeamsim_assembly_benchmark` from a standalone Release build with testing or native benchmarks enabled to repeat the comparison.
+```cpp
+ibeamsim::CalculationSettings settings;
+settings.transport.cumulantMaxOrder = 4;
+settings.detectorResponse.reconstruction = ibeamsim::SpectrumReconstruction::gaussian_mixture;
+// Supply the stopping and straggling providers for the experiment.
+ibeamsim::IBeamEngine simulator(settings);
+```
+
+- Incoming and outgoing range tables transport the selected orders. The fourth local rate uses the free-electron Bohr model. Its propagation follows the linear cumulant map. Geometry and multiple scattering enter the outgoing energy variance through the existing angular and path-length treatment.
+- Fast weighting keeps the existing nominal or brick-interval cross section for reaction yield and does not condition the incident energy cumulants on that cross section. The weighted smooth reaction path conditions cumulants using a quadratic cross section and a closure that sets unretained cumulants to zero. It applies the local kinematic derivative. At sharp features or truncated support, the fallback integrates a reconstructed incident shape over cross-section knots and evaluates nonlinear reaction kinematics at the quadrature nodes.
+- Yield-weighted depth samples produce one intrinsic cumulant contribution per accepted segment. Grouped mode stores one set of moments per occupied energy, width, and element group, with separate records for ungroupable contributions. Detector variance is added after grouping. Gaussian-mixture reconstruction accepts order three and four. Order three uses a shared-width closure with between-component variance capped at half of the total variance. Order four targets the supplied fourth cumulant. Both fall back to the two-piece normal or Gaussian when the requested moments cannot be matched.
+
+Native cumulant weighting reuses a shared face across smooth and quadrature callers when the local weighting method agrees. A rejected smooth-brick attempt can also reuse the samples it already evaluated when processing the same brick with subdivision. Narrow affine table intervals with valid local kinematics have a dedicated two-node integration path.
+
+`CrossSectionSettings::weightingTolerance` defaults to zero. A positive value enables nominal cross sections on eligible narrow screened-Rutherford states when a local screening-derivative estimate finds small changes to both yield and the retained cumulants. The estimate is normalized by yield and powers of the incident standard deviation. This is a local criterion. It does not impose a bound on the final channel error. The shortcut is disabled across clipped support and tabulated reaction features.
+
+`CrossSectionSettings::reactionSamplingTolerance` independently controls adaptive reaction-depth sampling. It defaults to zero. Positive values enable it for eligible weighted Rutherford backscattering without a foil. The engine joins up to eight incident bricks within a layer and compares three-point and five-point Simpson estimates of yield and outgoing energy cumulants. It normalizes the energy errors using the detector-convolved spread and subdivides intervals that exceed the tolerance, cross sampled support, or span too much detected energy. This tolerance applies to the interval estimates. Spectrum agreement depends on the workload and reconstruction.

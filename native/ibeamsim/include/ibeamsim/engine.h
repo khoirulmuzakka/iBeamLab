@@ -17,10 +17,12 @@ enum class CalibrationConvention {
 
 
 enum class StepMode { adaptive, fixed };
+enum class DeviationApproximationOrder { linear = 1, quadratic = 2 };
 enum class NuclearStoppingModel { none, tabulated, universal };
-enum class StragglingDistribution { gaussian, asymmetric_gaussian };
 enum class GaussianEvaluation { lookup, analytic };
-enum class SpectrumAssembly { individual, batched, grouped };
+enum class SpectrumAssembly { batched, grouped };
+enum class SpectrumReconstruction { automatic, gaussian, two_piece_normal, gaussian_mixture };
+enum class MicroscopicThirdRate { free_electron, zero };
 
 struct StepSettings {
     StepMode mode = StepMode::adaptive;
@@ -36,7 +38,13 @@ struct TransportSettings {
     double cutoffKeV = 10; ///< Minimum energy for incident and outgoing transport.
     StepSettings incident; ///< Selects the collision brick widths.
     StepSettings outgoing{StepMode::adaptive, 32, 2}; ///< Selects ejectile transport through the sample and foil.
-    bool quadraticCorrection = true; ///< Apply leading weak-noise corrections on range-table segments.
+    DeviationApproximationOrder deviationApproximationOrder = DeviationApproximationOrder::quadratic;
+    unsigned cumulantMaxOrder = 2;
+    MicroscopicThirdRate microscopicThirdRate = MicroscopicThirdRate::free_electron;
+
+    bool uses_quadratic_deviation() const {
+        return deviationApproximationOrder == DeviationApproximationOrder::quadratic;
+    }
 };
 
 struct StoppingSettings {
@@ -47,7 +55,6 @@ struct StoppingSettings {
 struct StragglingSettings {
     StragglingModel model = StragglingModel::none; ///< Electronic energy-loss straggling.
     NuclearStragglingModel nuclearModel = NuclearStragglingModel::none; ///< Additional elastic nuclear variance.
-    StragglingDistribution distribution = StragglingDistribution::gaussian;
     std::shared_ptr<const StragglingCorrections> corrections;
     std::optional<bool> geometrical; ///< Empty enables the model when a finite aperture is specified.
 };
@@ -61,13 +68,14 @@ struct ScatteringSettings {
 
 struct DetectorResponseSettings {
     GaussianEvaluation evaluation = GaussianEvaluation::lookup;
-    SpectrumAssembly assembly = SpectrumAssembly::individual;
+    SpectrumAssembly assembly = SpectrumAssembly::grouped;
+    SpectrumReconstruction reconstruction = SpectrumReconstruction::automatic;
     double groupWidthKeV = 0.; ///< Absolute override. Zero uses the detector FWHM.
     double groupWidthFwhmFraction = .4; ///< Group width as a fraction of the detector FWHM.
 };
 
 struct PileupSettings {
-    std::optional<double> resolvingTimeS; ///< Empty disables pair-sum pileup.
+    std::optional<double> resolvingTimeS = 4.5e-7; ///< Empty disables pair-sum pileup.
     std::optional<double> pulseRiseTimeS; ///< Selects parabolic pulse integration when supplied.
     bool rejectOverlaps = true; ///< Apply the resolving time as a delay limit in the parabolic model.
     bool applyLiveTimeCorrection = true; ///< Apply the acquisition live fraction in the parabolic model.
@@ -81,9 +89,10 @@ struct CrossSectionSettings {
     bool includeElastic = true;
     CrossSectionWeighting weighting = CrossSectionWeighting::fast;
     std::optional<bool> smoothWeighting; ///< Defaults to enabled for Gaussian Lookup.
-    bool cacheWeightedMoments = true; ///< Enables the symmetric moment cache in Gaussian Lookup.
     bool compileWeightingSchedule = true; ///< Pre-resolve tabulated weighting segments.
     bool interpolateSmoothOutgoing = true; ///< Reuse face transport for smooth weighted intervals.
+    double weightingTolerance = 0.; ///< Opt-in normalized tolerance for nominal screened-Rutherford weighting.
+    double reactionSamplingTolerance = 0.; ///< Opt-in embedded error tolerance for elastic reaction sampling.
 };
 
 enum class ApertureShape { circular, rectangular };
@@ -121,6 +130,7 @@ struct CalculationSettings {
     CrossSectionSettings crossSection;
     std::size_t channels = 0; ///< Zero sizes to the simulated range.
     bool requireCrossSectionCoverage = false; ///< Reject active isotopes lacking a usable reaction when elastic is disabled.
+
 };
 
 /** @brief Persistent worker pool that can be shared by independent simulators. */
@@ -165,7 +175,8 @@ public:
      * @param executor Optional shared pool. When omitted, multiple batch workers
      * create a private pool and a single worker executes on the calling thread.
      */
-    explicit IBeamEngine(CalculationSettings, std::size_t batchWorkers = 1,
+    explicit IBeamEngine(CalculationSettings = {},
+                            std::size_t batchWorkers = 1,
                             std::shared_ptr<BatchExecutor> executor = {});
     /// Nominal detector energies for the sample elements placed at the entrance surface.
     std::vector<SurfaceEdge> surface_edges(const ibeamcore::Experiment &) const;

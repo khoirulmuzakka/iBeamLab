@@ -607,7 +607,6 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         auto &straggling=project_.section({"calculation","straggling"});
         straggling.insert_or_assign("model","chu_yang");
         straggling.insert_or_assign("nuclear_model","bohr");
-        straggling.insert_or_assign("distribution","gaussian");
         project_.section({"calculation","scattering"}).insert_or_assign("multiple_scattering_small_angle_model","Amsel");
     }
     auto *menus=new MainMenuBar(this);
@@ -852,14 +851,19 @@ QWidget *Window::buildSettings(bool calculation) {
         return form;
     };
     auto field = [&](QFormLayout *form, const QString &label, Key path, const char *key,
-                     const QString &initial, QStringList choices = {}, bool numeric = true) -> QWidget * {
+                     const QString &initial, QStringList choices = {}, bool numeric = true,
+                     bool integerChoice = false) -> QWidget * {
         auto &table = project_.section(path);
         if (!choices.empty()) {
             auto *editor = new QComboBox;
             editor->addItems(choices);
-            editor->setCurrentText(qtext(table[key].value_or(initial.toStdString())));
-            connect(editor,&QComboBox::currentTextChanged,this,[this,&table,key](const QString &value) {
-                table.insert_or_assign(key,value.toStdString());
+            editor->setCurrentText(integerChoice ? QString::number(table[key].value_or(initial.toInt()))
+                                                 : qtext(table[key].value_or(initial.toStdString())));
+            connect(editor,&QComboBox::currentTextChanged,this,[this,&table,key,integerChoice](const QString &value) {
+                if (integerChoice)
+                    table.insert_or_assign(key,value.toInt());
+                else
+                    table.insert_or_assign(key,value.toStdString());
                 changed();
             });
             form->addRow(label,editor);
@@ -962,15 +966,12 @@ QWidget *Window::buildSettings(bool calculation) {
         layout->addWidget(buildCatalog());
         auto *transport=group("Transport","transport");
         field(transport,"Cutoff (keV)",{"calculation","transport"},"cutoff_kev","10");
-        auto *quadratic = new QCheckBox("Gridding quadratic deviation");
-        quadratic->setChecked(std::as_const(project_).section({"calculation","transport"})
-                                  ["gridding_quadratic_deviation"].value_or(true));
-        quadratic->setToolTip("Correct mean energy for stopping curvature and skewness for energy-dependent straggling.");
-        transport->addRow(quadratic);
-        connect(quadratic, &QCheckBox::toggled, this, [this](bool enabled) {
-            project_.section({"calculation","transport"}).insert_or_assign("gridding_quadratic_deviation", enabled);
-            changed();
-        });
+        field(transport,"Deviation approximation",{"calculation","transport"},"deviation_approximation_order",
+              "quadratic",{"linear","quadratic"});
+        auto *order = qobject_cast<QComboBox *>(field(transport,"Cumulant order",{"calculation","transport"},
+            "cumulant_max_order","2",{"2","3","4"},true,true));
+        field(transport,"Microscopic third-cumulant rate",{"calculation","transport"},"microscopic_third_rate",
+              "free_electron",{"free_electron","zero"});
         field(transport,"Detected product",{"calculation"},"detected_product","scattered_projectile",{"scattered_projectile","target_recoil"});
         for (auto direction : {"incident","outgoing"}) {
             const auto title=QString::fromLatin1(direction);
@@ -1076,10 +1077,8 @@ QWidget *Window::buildSettings(bool calculation) {
             project_.section({"calculation","straggling"}).insert_or_assign("geometrical",enabled);
             changed();
         });
-        auto *electronic=qobject_cast<QComboBox *>(field(spread,"Straggling",{"calculation","straggling"},"model","none",{"none","bohr","chu","chu_yang"}));
-        auto *nuclear=qobject_cast<QComboBox *>(field(spread,"Nuclear variance",{"calculation","straggling"},"nuclear_model","none",{"none","bohr"}));
-        auto *distribution=field(spread,"Distribution",{"calculation","straggling"},"distribution","gaussian",
-                                 {"gaussian","asymmetric_gaussian"});
+        field(spread,"Straggling",{"calculation","straggling"},"model","none",{"none","bohr","chu","chu_yang"});
+        field(spread,"Nuclear variance",{"calculation","straggling"},"nuclear_model","none",{"none","bohr"});
         auto *weighting=new QComboBox;
         weighting->setObjectName("crossSectionWeighting");
         weighting->addItem("Fast",QStringLiteral("fast"));
@@ -1095,30 +1094,27 @@ QWidget *Window::buildSettings(bool calculation) {
                 "weighting",weighting->currentData().toString().toStdString());
             changed();
         });
-        const auto updateDistribution=[=] {
-            setFieldEnabled(spread,distribution,electronic->currentText()!="none" || nuclear->currentText()!="none");
-        };
-        connect(electronic,&QComboBox::currentTextChanged,page,updateDistribution);
-        connect(nuclear,&QComboBox::currentTextChanged,page,updateDistribution);
-        updateDistribution();
         auto *scattering=group("Multiple scattering","scattering");
         field(scattering,"Small-angle model",{"calculation","scattering"},"multiple_scattering_small_angle_model","None",{"None","Amsel","Szilagyi"});
         auto *response=group("Detector response and pileup","response");
-        field(response,"Response",{"calculation","detector_response"},"evaluation","lookup",{"lookup","analytic"});
-        auto *assembly = qobject_cast<QComboBox *>(field(response, "Spectrum assembly",
-            {"calculation","detector_response"}, "assembly", "individual", {"individual","batched","grouped"}));
-        auto *groupFraction = field(response, "Group width / detector FWHM", {"calculation","detector_response"},
-                                    "group_width_fwhm_fraction", "0.4");
-        auto *groupWidth = field(response, "Group width override (keV)", {"calculation","detector_response"},
-                                 "group_width_kev", "0");
-        groupWidth->setToolTip("Use 0 to calculate the group width from the detector FWHM.");
-        const auto updateGroupWidth = [=](const QString &value) {
-            setFieldEnabled(response, groupFraction, value == "grouped");
-            setFieldEnabled(response, groupWidth, value == "grouped");
+        auto *reconstruction = qobject_cast<QComboBox *>(field(response,"Reconstruction",
+            {"calculation","detector_response"},"reconstruction","automatic",
+            {"automatic","gaussian","two_piece_normal","gaussian_mixture"}));
+        const auto updateReconstruction = [=](const QString &value) {
+            const auto mixture = reconstruction->findText("gaussian_mixture");
+            if (value == "2" && mixture >= 0) {
+                if (reconstruction->currentIndex() == mixture)
+                    reconstruction->setCurrentText("automatic");
+                reconstruction->removeItem(mixture);
+            } else if (value != "2" && mixture < 0) {
+                reconstruction->addItem("gaussian_mixture");
+            }
         };
-        connect(assembly, &QComboBox::currentTextChanged, page, updateGroupWidth);
-        updateGroupWidth(assembly->currentText());
-        auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","none",
+        connect(order,&QComboBox::currentTextChanged,page,updateReconstruction);
+        updateReconstruction(order->currentText());
+        field(response,"Group width / detector FWHM",{"calculation","detector_response"},
+              "group_width_fwhm_fraction","0.4");
+        auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","pair_sum",
                                                    {"none","pair_sum","accurate"}));
         pileup->setToolTip(tr("Accurate pileup assumes ADC pulse heights are proportional to one-based channel numbers."));
         auto *resolvingTime=field(response,"Resolving time (s)",{"calculation","pileup"},"resolving_time_s",
@@ -3392,6 +3388,7 @@ bool Window::smokeTest() {
         return false;
     }
     const int initialWeighting=weighting->currentIndex();
+    weighting->setCurrentIndex(weighting->findData(QStringLiteral("fast")));
     weighting->setCurrentIndex(weighting->findData(QStringLiteral("gaussian_lookup")));
     if (project_.section({"calculation","cross_section"})["weighting"].value_or(std::string{})!="gaussian_lookup") {
         qWarning() << "Cross-section weighting did not update the project";

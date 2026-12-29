@@ -826,14 +826,21 @@ reuse_target_topology : bool, default=True
         .value("none", ibeamsim::NuclearStoppingModel::none)
         .value("tabulated", ibeamsim::NuclearStoppingModel::tabulated)
         .value("universal", ibeamsim::NuclearStoppingModel::universal);
-    py::enum_<ibeamsim::StragglingDistribution>(m, "StragglingDistribution")
-        .value("gaussian", ibeamsim::StragglingDistribution::gaussian)
-        .value("asymmetric_gaussian", ibeamsim::StragglingDistribution::asymmetric_gaussian);
+    py::enum_<ibeamsim::DeviationApproximationOrder>(m, "DeviationApproximationOrder")
+        .value("linear", ibeamsim::DeviationApproximationOrder::linear)
+        .value("quadratic", ibeamsim::DeviationApproximationOrder::quadratic);
+    py::enum_<ibeamsim::MicroscopicThirdRate>(m, "MicroscopicThirdRate")
+        .value("free_electron", ibeamsim::MicroscopicThirdRate::free_electron)
+        .value("zero", ibeamsim::MicroscopicThirdRate::zero);
+    py::enum_<ibeamsim::SpectrumReconstruction>(m, "SpectrumReconstruction")
+        .value("automatic", ibeamsim::SpectrumReconstruction::automatic)
+        .value("gaussian", ibeamsim::SpectrumReconstruction::gaussian)
+        .value("two_piece_normal", ibeamsim::SpectrumReconstruction::two_piece_normal)
+        .value("gaussian_mixture", ibeamsim::SpectrumReconstruction::gaussian_mixture);
     py::enum_<ibeamsim::GaussianEvaluation>(m, "GaussianEvaluation")
         .value("lookup", ibeamsim::GaussianEvaluation::lookup)
         .value("analytic", ibeamsim::GaussianEvaluation::analytic);
     py::enum_<ibeamsim::SpectrumAssembly>(m, "SpectrumAssembly")
-        .value("individual", ibeamsim::SpectrumAssembly::individual)
         .value("batched", ibeamsim::SpectrumAssembly::batched)
         .value("grouped", ibeamsim::SpectrumAssembly::grouped);
     py::enum_<ibeamsim::CrossSectionWeighting>(m, "CrossSectionWeighting")
@@ -855,7 +862,9 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::TransportSettings, cutoffKeV)
         FIELD(ibeamsim::TransportSettings, incident)
         FIELD(ibeamsim::TransportSettings, outgoing)
-        FIELD(ibeamsim::TransportSettings, quadraticCorrection);
+        FIELD(ibeamsim::TransportSettings, deviationApproximationOrder)
+        FIELD(ibeamsim::TransportSettings, cumulantMaxOrder)
+        FIELD(ibeamsim::TransportSettings, microscopicThirdRate);
     py::class_<ibeamsim::StoppingSettings>(m, "StoppingSettings")
         .def(py::init<>())
         FIELD(ibeamsim::StoppingSettings, nuclear)
@@ -870,7 +879,7 @@ reuse_target_topology : bool, default=True
         .def(py::init<>())
         FIELD(ibeamsim::StragglingSettings, model)
         FIELD(ibeamsim::StragglingSettings, nuclearModel)
-        FIELD(ibeamsim::StragglingSettings, distribution)
+        FIELD(ibeamsim::StragglingSettings, geometrical)
         .def_property("corrections",
             [](const ibeamsim::StragglingSettings &settings) {
                 return std::const_pointer_cast<ibeamsim::StragglingCorrections>(settings.corrections);
@@ -890,6 +899,7 @@ reuse_target_topology : bool, default=True
         .def(py::init<>())
         FIELD(ibeamsim::DetectorResponseSettings, evaluation)
         FIELD(ibeamsim::DetectorResponseSettings, assembly)
+        FIELD(ibeamsim::DetectorResponseSettings, reconstruction)
         FIELD(ibeamsim::DetectorResponseSettings, groupWidthKeV)
         FIELD(ibeamsim::DetectorResponseSettings, groupWidthFwhmFraction);
     py::class_<ibeamsim::PileupSettings>(m, "PileupSettings")
@@ -903,6 +913,8 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::CrossSectionSettings, rutherfordScreening)
         FIELD(ibeamsim::CrossSectionSettings, includeElastic)
         FIELD(ibeamsim::CrossSectionSettings, weighting)
+        FIELD(ibeamsim::CrossSectionSettings, weightingTolerance)
+        FIELD(ibeamsim::CrossSectionSettings, reactionSamplingTolerance)
         .def_property("provider",
             [](const ibeamsim::CrossSectionSettings &settings) {
                 return std::const_pointer_cast<ibeamsim::DifferentialCrossSection>(settings.provider);
