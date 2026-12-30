@@ -9,14 +9,11 @@ namespace ibeamsim::cumulant_reaction {
 using cumulant_state::Cumulants;
 using reaction_moments::WeightedReaction;
 
-inline std::optional<WeightedReaction> quadratic(Cumulants input, unsigned order, double radius,
-                                                double left, double center, double right) {
+// Coefficients in z = (E - mean) / sigma.
+inline std::optional<WeightedReaction> quadratic_standardized(Cumulants input, unsigned order, double sigma,
+                                                              double center, double linear, double quadratic) {
     if (!(input.variance > 0.))
         return WeightedReaction{center, input.mean, 0.};
-    const double sigma = std::sqrt(input.variance);
-    const double scale = sigma / radius;
-    const double linear = .5 * (right - left) * scale;
-    const double quadratic = (.5 * (right + left) - center) * scale * scale;
     const double skew = input.third / input.variance / sigma;
     const double excess = input.fourth / input.variance / input.variance;
     // The local closure sets cumulants above the retained order to zero.
@@ -41,6 +38,16 @@ inline std::optional<WeightedReaction> quadratic(Cumulants input, unsigned order
     return WeightedReaction{rate, input.mean + sigma * a, input.variance * v,
         order >= 3 ? input.variance * sigma * third : 0.,
         order >= 4 ? input.variance * input.variance * fourth : 0.};
+}
+
+inline std::optional<WeightedReaction> quadratic(Cumulants input, unsigned order, double radius,
+                                                 double left, double center, double right) {
+    if (!(input.variance > 0.))
+        return WeightedReaction{center, input.mean, 0.};
+    const double sigma = std::sqrt(input.variance);
+    const double scale = sigma / radius;
+    return quadratic_standardized(input, order, sigma, center, .5 * (right - left) * scale,
+        (.5 * (right + left) - center) * scale * scale);
 }
 
 inline bool within_nominal_tolerance(Cumulants input, const WeightedReaction &weighted,
@@ -97,12 +104,13 @@ struct ClippedRule {
     // At most eight two-sigma panels across the component support.
     std::array<WeightedNode, 64> nodes;
     std::size_t size = 0;
-    double low = 0., high = 0.;
+    double low = 0., high = 0., componentWeight = 0.;
 
     std::span<const WeightedNode> evaluate(double start, double stop, double weight) {
-        if (size == 0 || low != start || high != stop) {
+        if (size == 0 || low != start || high != stop || componentWeight != weight) {
             low = start;
             high = stop;
+            componentWeight = weight;
             size = 0;
             visit_normal_panels(start, stop, [&](double z, double factor) {
                 nodes[size++] = {z, weight * factor * reaction_moments::density(z)};
@@ -123,7 +131,7 @@ inline IncidentComponents reconstruct_incident(Cumulants input, unsigned order) 
     const auto mixture = order >= 4 ? ibeamtransport::reconstruct(input) : ibeamtransport::GaussianMixture{};
     if (mixture.matchedHigherOrders) {
         for (std::size_t i = 0; i < mixture.weights.size(); ++i)
-            result.values[i] = {mixture.centers[i], mixture.sigma, mixture.weights[i], -8., 8.};
+            result.values[i] = {mixture.centers[i], mixture.sigmas[i], mixture.weights[i], -8., 8.};
     } else if (input.third != 0.) {
         const auto shape = straggling_shape::TwoPieceNormal::from_moments(input.mean, input.variance, input.third);
         const double norm = 2. / (shape.lowSigma + shape.highSigma);
@@ -158,18 +166,21 @@ inline std::array<double, 10> truncated_normal_moments(GaussianEndpoint lo, Gaus
     return moments;
 }
 
-inline void add_affine_moments(cumulant_state::MixtureMoments &moments, double offset, double width,
+template <unsigned Order>
+inline void add_affine_moments(cumulant_state::MixtureMoments<Order> &moments, double offset, double width,
                                const std::array<double, 10> &z, unsigned order) {
     const double d2 = offset * offset, s2 = width * width;
     moments.mass += z[0];
     moments.first += offset * z[0] + width * z[1];
     moments.second += d2 * z[0] + 2. * offset * width * z[1] + s2 * z[2];
-    if (order >= 3)
-        moments.third += offset * d2 * z[0] + 3. * d2 * width * z[1] +
-                         3. * offset * s2 * z[2] + width * s2 * z[3];
-    if (order >= 4)
-        moments.fourth += d2 * d2 * z[0] + 4. * offset * d2 * width * z[1] +
-                          6. * d2 * s2 * z[2] + 4. * offset * width * s2 * z[3] + s2 * s2 * z[4];
+    if constexpr (Order >= 3)
+        if (order >= 3)
+            moments.higher[0] += offset * d2 * z[0] + 3. * d2 * width * z[1] +
+                             3. * offset * s2 * z[2] + width * s2 * z[3];
+    if constexpr (Order >= 4)
+        if (order >= 4)
+            moments.higher[1] += d2 * d2 * z[0] + 4. * offset * d2 * width * z[1] +
+                              6. * d2 * s2 * z[2] + 4. * offset * width * s2 * z[3] + s2 * s2 * z[4];
 }
 
 // Fit on a clipped interval in one Gaussian component's coordinates. The
@@ -212,21 +223,34 @@ inline std::array<std::array<double, 9>, 4> polynomial_powers(std::array<double,
     return powers;
 }
 
-inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossSectionQuery query,
-                                  unsigned branch, Cumulants input, unsigned order, double lower,
+template <unsigned StorageOrder>
+inline WeightedResult integrate_moments(const DifferentialCrossSection &provider, CrossSectionQuery query,
+                                  unsigned branch, Cumulants input, unsigned requestedOrder, double lower,
                                   double upper, std::span<const double> knots,
                                   std::span<const reaction_moments::ReactionSegment> schedule,
                                   const rutherford_screening::Law &law, bool pureRutherford,
                                   const IncidentComponents &incident,
-                                  std::array<ClippedRule, 2> *clipped = nullptr) {
-    const auto evaluate = [&](double energy) {
+                                  std::array<ClippedRule, 2> *clipped,
+                                  const KinematicSolutions *elasticUnit) {
+    const unsigned order = StorageOrder == 2 ? 2 : requestedOrder;
+    if constexpr (StorageOrder != 2)
+        elasticUnit = nullptr;
+    const auto evaluate = [&](double energy, const LabCrossSectionTable *table = nullptr) {
         query.energyKeV = energy;
-        const auto solutions = two_body(query.channel, query.detected, energy, query.labCosine);
-        if (branch >= solutions.size)
-            return std::pair{0., 0.};
-        query.solution = solutions.values[branch];
-        query.branchCount = solutions.size;
-        const double value = provider.mb_per_sr(query);
+        if (elasticUnit) {
+            if (branch >= elasticUnit->size)
+                return std::pair{0., 0.};
+            query.solution = elasticUnit->values[branch];
+            query.solution.energyKeV *= energy;
+            query.branchCount = elasticUnit->size;
+        } else {
+            const auto solutions = two_body(query.channel, query.detected, energy, query.labCosine);
+            if (branch >= solutions.size)
+                return std::pair{0., 0.};
+            query.solution = solutions.values[branch];
+            query.branchCount = solutions.size;
+        }
+        const double value = StorageOrder == 2 && table ? table->mb_per_sr(query) : provider.mb_per_sr(query);
         if (!(value >= 0.) || !std::isfinite(value))
             throw std::domain_error("invalid differential cross section");
         return std::pair{value, query.solution.energyKeV};
@@ -272,7 +296,7 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
         }
     }
 
-    cumulant_state::MixtureMoments moments, outgoing;
+    cumulant_state::MixtureMoments<StorageOrder> moments, outgoing;
     double outgoingOrigin = approximateKinematics ? intercept : 0.;
     double support = 0.;
     const auto component = [&](const Component &part, ClippedRule *rule) {
@@ -371,14 +395,18 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
                         outgoing.mass += z[0];
                         outgoing.first += sum(1);
                         outgoing.second += sum(2);
-                        if (order >= 3)
-                            outgoing.third += sum(3);
-                        if (order >= 4)
-                            outgoing.fourth += sum(4);
+                        if constexpr (StorageOrder >= 3)
+                            if (order >= 3)
+                                outgoing.higher[0] += sum(3);
+                        if constexpr (StorageOrder >= 4)
+                            if (order >= 4)
+                                outgoing.higher[1] += sum(4);
                     }
                     return;
                 }
             }
+            const auto *labTable = StorageOrder == 2 && segment &&
+                segment->rule == reaction_moments::SegmentRule::lab_table ? segment->table : nullptr;
             const auto node = [&](double z, double factor) {
                 const double energy = std::clamp(center + width * z, center + width * a, center + width * b);
                 double crossSection, productEnergy = 0.;
@@ -397,11 +425,15 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
                 } else if (screened || ratio) {
                     crossSection = coulomb(z);
                 } else {
-                    const auto value = evaluate(energy);
+                    // A shared endpoint can select a different table in the provider.
+                    const auto *table = labTable &&
+                        energy > segment->lower && energy < segment->upper ? labTable : nullptr;
+                    const auto value = evaluate(energy, table);
                     crossSection = value.first;
                     productEnergy = value.second;
                 }
-                const double mass = weight * factor * reaction_moments::density(z) * crossSection;
+                const double mass = (StorageOrder == 2 ? factor : weight * factor * reaction_moments::density(z)) *
+                                    crossSection;
                 if (!(mass > 0.))
                     return;
                 moments.add(mass, energy - input.mean, 0., 0., 0., order >= 4);
@@ -409,6 +441,20 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
                     if (outgoing.mass == 0. && !approximateKinematics)
                         outgoingOrigin = productEnergy;
                     outgoing.add(mass, productEnergy - outgoingOrigin, 0., 0., 0., order >= 4);
+                }
+            };
+            const auto visit = [&](double left, double right) {
+                if constexpr (StorageOrder == 2) {
+                    if (rule && left == start && right == stop) {
+                        for (const auto &[z, mass] : rule->evaluate(start, stop, weight))
+                            node(z, mass);
+                    } else {
+                        visit_normal_panels(left, right, [&](double z, double factor) {
+                            node(z, weight * factor * reaction_moments::density(z));
+                        });
+                    }
+                } else {
+                    visit_normal_panels(left, right, node);
                 }
             };
             const auto integrate_coulomb = [&](double left, double right) {
@@ -433,13 +479,13 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
                         moments.add(mass * coulomb(z), center + width * z - input.mean,
                                     0., 0., 0., order >= 4);
                 } else {
-                    visit_normal_panels(left, right, node);
+                    visit(left, right);
                 }
             };
             if (screened || ratio) {
                 integrate_coulomb(a, b);
             } else {
-                visit_normal_panels(a, b, node);
+                visit(a, b);
             }
         };
         if (!schedule.empty()) {
@@ -470,6 +516,19 @@ inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossS
     if (product && order < 3)
         product->third = 0.;
     return {{moments.mass / support, out.mean, out.variance, order >= 3 ? out.third : 0., out.fourth}, product};
+}
+
+inline WeightedResult integrate(const DifferentialCrossSection &provider, CrossSectionQuery query,
+                                unsigned branch, Cumulants input, unsigned order, double lower, double upper,
+                                std::span<const double> knots, std::span<const reaction_moments::ReactionSegment> schedule,
+                                const rutherford_screening::Law &law, bool pureRutherford,
+                                const IncidentComponents &incident, std::array<ClippedRule, 2> *clipped = nullptr,
+                                const KinematicSolutions *elasticUnit = nullptr) {
+    if (order == 2)
+        return integrate_moments<2>(provider, query, branch, input, order, lower, upper, knots, schedule,
+                                    law, pureRutherford, incident, clipped, elasticUnit);
+    return integrate_moments<4>(provider, query, branch, input, order, lower, upper, knots, schedule,
+                                law, pureRutherford, incident, clipped, elasticUnit);
 }
 
 } // namespace ibeamsim::cumulant_reaction

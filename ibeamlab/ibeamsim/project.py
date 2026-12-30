@@ -69,6 +69,12 @@ def _cumulant_order(value, path):
     return value
 
 
+def _width_classes(value, path):
+    if type(value) is not int or value not in (1, 2, 3):
+        raise ValueError(f"{path} must be 1, 2, or 3")
+    return value
+
+
 def _choices(*values):
     return lambda value, path: _choice(value, values, path)
 
@@ -298,6 +304,7 @@ _OTHER_CALCULATION_TABLES = {
         "assembly": _choices("batched", "grouped"),
         "reconstruction": _choices("automatic", "gaussian", "two_piece_normal", "gaussian_mixture"),
         "group_width_kev": _number,
+        "group_width_classes_per_octave": _width_classes,
         "group_width_fwhm_fraction": lambda value, path: _number(value, path, maximum=1, positive=True),
     }),
     "pileup": _section({
@@ -758,6 +765,7 @@ def _build_project(path, document, batch_workers):
     settings.detectorResponse.assembly = getattr(n.SpectrumAssembly, response.get("assembly", "grouped"))
     settings.detectorResponse.reconstruction = getattr(n.SpectrumReconstruction, response.get("reconstruction", "automatic"))
     settings.detectorResponse.groupWidthKeV = response.get("group_width_kev", 0.0)
+    settings.detectorResponse.groupWidthClassesPerOctave = response.get("group_width_classes_per_octave", 1)
     settings.detectorResponse.groupWidthFwhmFraction = response.get("group_width_fwhm_fraction", 0.4)
     options = n.MeasurementCalculation()
     options.measurement = measurement.label
@@ -928,6 +936,7 @@ def dump_project(project, path):
                 "assembly": settings.detectorResponse.assembly.name,
                 "reconstruction": settings.detectorResponse.reconstruction.name,
                 "group_width_kev": settings.detectorResponse.groupWidthKeV,
+                "group_width_classes_per_octave": settings.detectorResponse.groupWidthClassesPerOctave,
                 "group_width_fwhm_fraction": settings.detectorResponse.groupWidthFwhmFraction,
             },
             "detected_product": "scattered_projectile" if options.detected == engine().DetectedProduct.first

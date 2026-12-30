@@ -145,6 +145,38 @@ void check_fwhm_scaling() {
     }
 }
 
+void check_rutherford_quadratic_reuse() {
+    auto work = workload(false);
+    work.settings.crossSection.weighting = CrossSectionWeighting::gaussian_analytic;
+    for (const auto screening : {RutherfordScreening::andersen, RutherfordScreening::lecuyer}) {
+        work.settings.crossSection.rutherfordScreening = screening;
+        work.settings.crossSection.reuseRutherfordQuadratics = false;
+        const auto reference = run(work, SpectrumAssembly::grouped, 0., false, 1, 2);
+        work.settings.crossSection.reuseRutherfordQuadratics = true;
+        const auto reused = run(work, SpectrumAssembly::grouped, 0., false, 1, 2);
+        const double error = relative_l1(reused.result.spectra.front().counts,
+                                         reference.result.spectra.front().counts);
+        if (!(error > 0. && error < .001))
+            throw std::runtime_error("screened Rutherford interval reuse exceeded the fixture error budget");
+    }
+}
+
+void compare_width_classes(const Workload &work, bool checkOnly) {
+    const unsigned repeats = checkOnly ? 1 : 7;
+    const auto reference = run(work, SpectrumAssembly::batched, 0., false, repeats);
+    auto configured = work;
+    for (unsigned classes : {1u, 2u, 3u}) {
+        configured.settings.detectorResponse.groupWidthClassesPerOctave = classes;
+        const auto grouped = run(configured, SpectrumAssembly::grouped, 0., false, repeats);
+        const double error = relative_l1(grouped.result.spectra.front().counts,
+                                         reference.result.spectra.front().counts);
+        if (!(error >= 0. && error < .01))
+            throw std::runtime_error("width classes exceeded the grouped assembly error budget");
+        std::cout << work.name << " classes/octave=" << classes << ' ' << grouped.milliseconds
+                  << " ms, batched L1=" << 100. * error << "%\n";
+    }
+}
+
 void compare_cumulant_pipeline(const Workload &work, bool checkOnly) {
     const unsigned repeats = checkOnly ? 1 : 7;
     const auto reference = run(work, SpectrumAssembly::batched, 0., false, repeats, 4);
@@ -183,11 +215,24 @@ void check_cumulant_algebra() {
         !(shape.weights[0] > 0. && shape.weights[1] > 0.))
         throw std::runtime_error("cumulant pooling and Gaussian-mixture reconstruction failed");
 
+    for (double fourth : {.25, 4., 30.}) {
+        const auto mixture = ibeamtransport::reconstruct({100., 2., 0., fourth});
+        cumulant_state::MixtureMoments<4> recovered;
+        for (std::size_t i = 0; i < mixture.weights.size(); ++i)
+            recovered.add(mixture.weights[i], mixture.centers[i] - 100.,
+                          mixture.sigmas[i] * mixture.sigmas[i], 0., 0.);
+        const auto result = recovered.cumulants(100.);
+        if (!mixture.matchedHigherOrders || mixture.sigmas[0] >= mixture.sigmas[1] ||
+            result.mean != 100. || result.third != 0. || std::abs(result.variance - 2.) > 1e-12 ||
+            std::abs(result.fourth - fourth) > 1e-12)
+            throw std::runtime_error("centered Gaussian mixture did not match positive fourth cumulant");
+    }
+
     for (double skew : {-3., -.2, 0., .2, 3.}) {
         const auto mixture = ibeamtransport::reconstruct_third_order(100., 1., skew);
         cumulant_state::MixtureMoments check;
         for (std::size_t i = 0; i < mixture.weights.size(); ++i)
-            check.add(mixture.weights[i], mixture.centers[i] - 100., mixture.sigma * mixture.sigma, 0., 0.);
+            check.add(mixture.weights[i], mixture.centers[i] - 100., mixture.sigmas[i] * mixture.sigmas[i], 0., 0.);
         const auto recovered = check.cumulants(100.);
         if (!mixture.matchedHigherOrders || std::abs(recovered.mean - 100.) > 1e-12 ||
             std::abs(recovered.variance - 1.) > 1e-12 || std::abs(recovered.third - skew) > 1e-12)
@@ -288,6 +333,7 @@ int main(int argc, char **argv) {
         for (bool resonance : {false, true}) {
             auto work = workload(resonance);
             compare_cumulant_pipeline(work, checkOnly);
+            compare_width_classes(work, checkOnly);
             compare(work, checkOnly, true);
             if (!checkOnly) {
                 compare(work, false, false);
@@ -297,6 +343,7 @@ int main(int argc, char **argv) {
             check_cumulant_algebra();
             check_reaction_kernels();
             check_adaptive_sampling();
+            check_rutherford_quadratic_reuse();
             check_fwhm_scaling();
         }
     } catch (const std::exception &error) {

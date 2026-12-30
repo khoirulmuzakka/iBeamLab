@@ -219,6 +219,12 @@ cumulants on the cross section, with a quadratic approximation in eligible
 smooth regions and quadrature near sharp features and physical limits.
 Gaussian Lookup enables smooth-brick reuse by default.
 
+Weighted screened Rutherford branches reuse a quadratic only when the
+sample's incident-energy support fits inside a checked interval and lies
+within a Rutherford region. The previous local fit and integration remain
+available when the interval is too broad or clipped. Set the native
+`crossSection.reuseRutherfordQuadratics` to false for a reference comparison.
+
 To run a project directly from Python, pass its path to
 `ibeamlab.ibeamsim.load_project("isim/template.isim")` and call
 `project.simulate()`. The loaded project also exposes its native
@@ -302,6 +308,16 @@ destination spectrum. It accumulates yield-weighted moments through the
 configured order and adds detector resolution in the final response pass.
 Zero absolute width uses FWHM scaling. With zero FWHM and no override,
 contributions use the batched pass.
+
+The native `detectorResponse.groupWidthClassesPerOctave` setting accepts 1,
+2, or 3. The default uses the original factor-of-two width bands. Higher
+values split each band into narrower classes. The desktop app uses one class
+per octave.
+
+Automatic reconstruction selects a Gaussian or two-piece normal using the
+variance and skewness. Select `gaussian_mixture` explicitly to use the fourth
+cumulant. A symmetric spectrum with positive fourth cumulant uses two
+centered components with different variances to represent heavier tails.
 
 Run `ibeamsim_assembly_benchmark` from a standalone Release build to compare
 grouped assembly to the batched reference.

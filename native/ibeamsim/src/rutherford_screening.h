@@ -52,6 +52,30 @@ struct Law {
     }
 };
 
+struct QuadraticInterval {
+    double origin = 0., radius = 0.;
+    double value = 0., linear = 0., quadratic = 0.;
+
+    bool covers(double mean, double extent) const {
+        return radius > 0. && std::abs(mean - origin) + extent <= radius;
+    }
+
+    static QuadraticInterval fit(const Law &law, double origin, double radius) {
+        if (law.screening == RutherfordScreening::lecuyer && origin - radius <= law.potential)
+            return {};
+        const double left = law(origin - radius), middle = law(origin), right = law(origin + radius);
+        const double linear = .5 * (right - left);
+        const double quadratic = .5 * (right + left) - middle;
+        // Check the interior of both halves. Endpoints and center are fit nodes.
+        for (const double x : {-.75, -.5, -.25, .25, .5, .75}) {
+            const double exact = law(origin + x * radius);
+            if (!(exact > 0.) || std::abs(middle + x * (linear + x * quadratic) - exact) > .00025 * exact)
+                return {};
+        }
+        return {origin, radius, middle, linear, quadratic};
+    }
+};
+
 inline Law compile(CrossSectionQuery unit) {
     const auto screening = unit.screening;
     if (screening == RutherfordScreening::universal)

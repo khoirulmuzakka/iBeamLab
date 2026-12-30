@@ -764,7 +764,8 @@ Window::Window(const fs::path &templateFile, const fs::path &initialFile)
         if (!output.result.probed_depths.empty())
             status+=" · Max probed depth "+number(*std::max_element(output.result.probed_depths.begin(),
                 output.result.probed_depths.end()))+" × 10¹⁵ atoms/cm²";
-        status+=simulationFitScore();
+        if (const auto score=simulationFitScore(); !score.isEmpty())
+            status+=" · "+score;
         for (const auto &diagnostic:output.result.diagnostics)
             if (diagnostic.severity==ibeamsim::DiagnosticSeverity::warning) {
                 simulationWarnings_ << qtext(diagnostic.message);
@@ -2649,6 +2650,7 @@ void Window::autoSelectCrossSections() {
 
 void Window::refreshPlot() {
     refreshDefaultFitRegion();
+    plot_->setFitScore(simulationFitScore());
     try {
         const auto experiment=project_.experiment();
         const bool lower=project_.section({"setup","detector","calibration"})["convention"].value_or("")==

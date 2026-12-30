@@ -730,6 +730,22 @@ void tests() {
     ibeamcore::processing::apply_pileup(counts, expectedPileup, 100, 90, 1e-6, pileupWork);
     require(piled.spectra[0].counts == expectedPileup, "inference pileup parity");
 
+    for (const auto &pulses : std::initializer_list<ibeamcore::Counts>{{9.}, {3., 12., 0., 8., 21.}, {4., 7.}}) {
+        constexpr double real = 12., live = 10., resolving = 0.02;
+        const double sum = total(pulses);
+        const double factor = resolving / real * std::exp(-resolving * sum / real);
+        ibeamcore::Counts direct(2 * pulses.size() - 1), calculated(direct.size());
+        for (std::size_t i = 0; i < pulses.size(); ++i) {
+            direct[i] += (1. - 2. * factor * sum) * pulses[i];
+            for (std::size_t j = 0; j < pulses.size(); ++j)
+                direct[i + j] += factor * pulses[i] * pulses[j];
+        }
+        ibeamcore::processing::apply_pileup(pulses, calculated, real, live, resolving, pileupWork);
+        for (std::size_t i = 0; i < direct.size(); ++i)
+            require(std::abs(calculated[i] - direct[i] * live / real) < 1e-12,
+                    "FFT pair-sum matches direct convolution with a reused workspace");
+    }
+
     pileup.pileup.pulseRiseTimeS = 2e-6;
     Simulator accuratePileup(pileup);
     accuratePileup.simulate(experiment, piled);

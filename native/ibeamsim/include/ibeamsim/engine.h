@@ -72,6 +72,7 @@ struct DetectorResponseSettings {
     SpectrumReconstruction reconstruction = SpectrumReconstruction::automatic;
     double groupWidthKeV = 0.; ///< Absolute override. Zero uses the detector FWHM.
     double groupWidthFwhmFraction = .4; ///< Group width as a fraction of the detector FWHM.
+    unsigned groupWidthClassesPerOctave = 1; ///< Split each factor-of-two width band into 1 to 3 classes.
 };
 
 struct PileupSettings {
@@ -92,6 +93,7 @@ struct CrossSectionSettings {
     bool compileWeightingSchedule = true; ///< Pre-resolve tabulated weighting segments.
     bool interpolateSmoothOutgoing = true; ///< Reuse face transport for smooth weighted intervals.
     double weightingTolerance = 0.; ///< Opt-in normalized tolerance for nominal screened-Rutherford weighting.
+    bool reuseRutherfordQuadratics = true; ///< Reuse validated screened-Rutherford polynomials across nearby depth samples.
     double reactionSamplingTolerance = 0.; ///< Opt-in embedded error tolerance for elastic reaction sampling.
 };
 

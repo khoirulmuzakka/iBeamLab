@@ -75,7 +75,7 @@ double GaussianMixture::cdf(double energy) const {
     double sum = 0.;
     for (std::size_t i = 0; i < weights.size(); ++i) {
         const double delta = energy - centers[i];
-        sum += weights[i] * (sigma ? .5 * std::erfc(-delta / (sigma * std::numbers::sqrt2))
+        sum += weights[i] * (sigmas[i] ? .5 * std::erfc(-delta / (sigmas[i] * std::numbers::sqrt2))
                                    : static_cast<double>(delta >= 0.));
     }
     return sum;
@@ -88,7 +88,8 @@ static GaussianMixture common_width_mixture(double mean, double sigma, double sk
     const double minor = d / major;
     const double first = skew < 0. ? -major : -minor;
     const double second = skew < 0. ? minor : major;
-    return {sigma * std::sqrt(1. - d), {mean + sigma * first, mean + sigma * second},
+    const double width = sigma * std::sqrt(1. - d);
+    return {{width, width}, {mean + sigma * first, mean + sigma * second},
             {second / root, -first / root}, true};
 }
 
@@ -97,19 +98,19 @@ GaussianMixture reconstruct_third_order(double mean, double variance, double thi
         throw std::domain_error("invalid energy cumulants");
     const double sigma = std::sqrt(variance);
     if (sigma == 0. || third == 0.)
-        return {sigma, {mean, mean}, {1., 0.}, third == 0.};
+        return {{sigma, sigma}, {mean, mean}, {1., 0.}, third == 0.};
     const double skew = third / variance / sigma;
     if (!std::isfinite(skew) || std::abs(skew) > std::numeric_limits<double>::max() * .25)
-        return {sigma, {mean, mean}, {1., 0.}, false};
+        return {{sigma, sigma}, {mean, mean}, {1., 0.}, false};
     // At small skew this gives zero fourth cumulant. Capping the separation
     // variance retains a nonzero component width for larger skew.
     const double scale = std::cbrt(std::abs(skew));
     const double d = std::min(.5, std::cbrt(.5) * scale * scale);
     if (!(d > 0.))
-        return {sigma, {mean, mean}, {1., 0.}, false};
+        return {{sigma, sigma}, {mean, mean}, {1., 0.}, false};
     const auto mixture = common_width_mixture(mean, sigma, skew, d);
     return std::isfinite(mixture.centers[0]) && std::isfinite(mixture.centers[1])
-        ? mixture : GaussianMixture{sigma, {mean, mean}, {1., 0.}, false};
+        ? mixture : GaussianMixture{{sigma, sigma}, {mean, mean}, {1., 0.}, false};
 }
 
 GaussianMixture reconstruct(Cumulants c) {
@@ -117,14 +118,29 @@ GaussianMixture reconstruct(Cumulants c) {
         !std::isfinite(c.third) || !std::isfinite(c.fourth))
         throw std::domain_error("invalid energy cumulants");
     const double sigma = std::sqrt(c.variance);
-    GaussianMixture gaussian{sigma, {c.mean, c.mean}, {1., 0.}, c.third == 0. && c.fourth == 0.};
+    GaussianMixture gaussian{{sigma, sigma}, {c.mean, c.mean}, {1., 0.}, c.third == 0. && c.fourth == 0.};
     if (gaussian.matchedHigherOrders || sigma == 0.)
         return gaussian;
     const double skew = c.third / c.variance / sigma;
     const double excess = c.fourth / c.variance / c.variance;
     const double skewSquared = skew * skew;
-    if (!std::isfinite(excess) || !std::isfinite(skewSquared) || !(excess > skewSquared - 2.) ||
-        (skewSquared == 0. && excess >= 0.))
+    if (!std::isfinite(excess) || !std::isfinite(skewSquared) || !(excess > skewSquared - 2.))
+        return gaussian;
+    if (c.third == 0. && excess > 0.) {
+        // Match the variance and fourth cumulant with two centered normals.
+        // Use equal weights for mild excess. For heavier tails, fix the
+        // narrow variance at half the total and reduce the broad weight.
+        const double spread = excess / 3.;
+        const double narrow = std::min(.5, std::sqrt(spread));
+        const double broad = spread / narrow;
+        const double broadWeight = narrow / (narrow + broad);
+        const double narrowSigma = sigma * std::sqrt(1. - narrow);
+        const double broadSigma = sigma * std::sqrt(1. + broad);
+        if (broadWeight > 0. && std::isfinite(broadSigma))
+            return {{narrowSigma, broadSigma}, {c.mean, c.mean}, {1. - broadWeight, broadWeight}, true};
+        return gaussian;
+    }
+    if (skewSquared == 0. && excess >= 0.)
         return gaussian;
 
     double low = 0., high = 1.;
@@ -176,32 +192,41 @@ CumulantTable::CumulantTable(EnergyGrid grid, const MomentRates &rates, Cumulant
         corrections_ = build_weak_noise_integrals(grid.spacing, range_.stoppingPowers, varianceRates, integrals_[0]);
 }
 
-WeakNoiseIntegrals build_weak_noise_integrals(double h, std::span<const double> power,
+template <bool withThird>
+void fill_weak_noise_integrals(WeakNoiseIntegrals &result, double h, std::span<const double> power,
     std::span<const double> varianceRates, std::span<const double> j2) {
-    WeakNoiseIntegrals result;
-    if (power.size() < 4)
-        return result;
     for (auto &integral : result)
-        integral.reserve(power.size());
+        integral.clear();
+    if (power.size() < 4)
+        return;
+    constexpr std::size_t terms = withThird ? 5 : 2;
+    for (std::size_t k = 0; k < terms; ++k)
+        result[k].reserve(power.size());
     const auto last = power.size() - 1;
-    std::array<double, 5> prior{};
+    std::array<double, terms> prior{};
     for (std::size_t i = 0; i <= last; ++i) {
-        double curvature, gradient;
+        double curvature, gradient = 0.;
         if (i == 0) {
             curvature = (2. * power[0] - 5. * power[1] + 4. * power[2] - power[3]) / h / h;
-            gradient = (-3. * varianceRates[0] + 4. * varianceRates[1] - varianceRates[2]) / (2. * h);
+            if constexpr (withThird)
+                gradient = (-3. * varianceRates[0] + 4. * varianceRates[1] - varianceRates[2]) / (2. * h);
         } else if (i == last) {
             curvature = (2. * power[i] - 5. * power[i - 1] + 4. * power[i - 2] - power[i - 3]) / h / h;
-            gradient = (3. * varianceRates[i] - 4. * varianceRates[i - 1] + varianceRates[i - 2]) / (2. * h);
+            if constexpr (withThird)
+                gradient = (3. * varianceRates[i] - 4. * varianceRates[i - 1] + varianceRates[i - 2]) / (2. * h);
         } else {
             curvature = ((power[i + 1] - power[i]) - (power[i] - power[i - 1])) / h / h;
-            gradient = (varianceRates[i + 1] - varianceRates[i - 1]) / (2. * h);
+            if constexpr (withThird)
+                gradient = (varianceRates[i + 1] - varianceRates[i - 1]) / (2. * h);
         }
         // For the leading variance, V/S^2 = a - J2(E), with a fixed
         // by the segment input. Integrate the coefficients of that polynomial.
         const double j = j2[i];
-        const double g = gradient / power[i] / power[i];
-        const std::array values{curvature, curvature * j, curvature * j * j, g, g * j};
+        std::array<double, terms> values{curvature, curvature * j};
+        if constexpr (withThird) {
+            const double g = gradient / power[i] / power[i];
+            values = {curvature, curvature * j, curvature * j * j, g, g * j};
+        }
         for (std::size_t k = 0; k < values.size(); ++k) {
             auto &integral = result[k];
             const double next = i ? integral.back() + .5 * h * (prior[k] + values[k]) : 0.;
@@ -211,6 +236,20 @@ WeakNoiseIntegrals build_weak_noise_integrals(double h, std::span<const double> 
         }
         prior = values;
     }
+}
+
+void build_weak_noise_integrals(WeakNoiseIntegrals &output, double h, std::span<const double> power,
+    std::span<const double> varianceRates, std::span<const double> j2, bool withThird) {
+    if (withThird)
+        fill_weak_noise_integrals<true>(output, h, power, varianceRates, j2);
+    else
+        fill_weak_noise_integrals<false>(output, h, power, varianceRates, j2);
+}
+
+WeakNoiseIntegrals build_weak_noise_integrals(double h, std::span<const double> power,
+    std::span<const double> varianceRates, std::span<const double> j2) {
+    WeakNoiseIntegrals result;
+    fill_weak_noise_integrals<true>(result, h, power, varianceRates, j2);
     return result;
 }
 

@@ -901,7 +901,8 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::DetectorResponseSettings, assembly)
         FIELD(ibeamsim::DetectorResponseSettings, reconstruction)
         FIELD(ibeamsim::DetectorResponseSettings, groupWidthKeV)
-        FIELD(ibeamsim::DetectorResponseSettings, groupWidthFwhmFraction);
+        FIELD(ibeamsim::DetectorResponseSettings, groupWidthFwhmFraction)
+        FIELD(ibeamsim::DetectorResponseSettings, groupWidthClassesPerOctave);
     py::class_<ibeamsim::PileupSettings>(m, "PileupSettings")
         .def(py::init<>())
         FIELD(ibeamsim::PileupSettings, resolvingTimeS)

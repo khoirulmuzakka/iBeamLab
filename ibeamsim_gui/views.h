@@ -36,6 +36,7 @@ public:
     using LayerIntervals=std::map<std::string,std::pair<double,double>>;
     explicit SpectrumView(QWidget *parent = nullptr);
     void setData(const Curves *, ibeamcore::Detector, bool lowerEdges);
+    void setFitScore(QString score);
     void setDepthProfile(const std::vector<ibeamcore::Layer> &, std::vector<LayerIntervals> intervals = {});
     void reset();
     void setEnergyAxis(bool energy);
@@ -56,6 +57,7 @@ protected:
 private:
     const Curves *curves_ = nullptr;
     Curves profileCurves_;
+    QString fitScore_;
     std::vector<ibeamsim::SurfaceEdge> surfaceEdges_;
     bool isotopeEdges_ = false;
     std::vector<double> profileDepths_;

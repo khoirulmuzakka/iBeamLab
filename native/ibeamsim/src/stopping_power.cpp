@@ -155,6 +155,16 @@ void ElementalStoppingPower::evaluate_grid(Ion moving, const ibeamcore::Layer &m
     std::fill(grid.begin(), grid.end(), StoppingPower{});
     const double firstKeV = originKeV + static_cast<double>(offset) * spacingKeV;
     const double lastKeV = originKeV + static_cast<double>(offset + grid.size() - 1) * spacingKeV;
+    struct WorkerBlocks {
+        std::weak_ptr<GridCache> owner;
+        std::map<std::tuple<std::size_t, double, double, std::size_t>,
+                 std::shared_ptr<const GridCache::Block>> blocks;
+    };
+    thread_local WorkerBlocks worker;
+    if (worker.owner.owner_before(gridCache_) || gridCache_.owner_before(worker.owner)) {
+        worker.blocks.clear();
+        worker.owner = gridCache_;
+    }
     for (const auto &species : material.species) {
         if (species.concentration == 0)
             continue;
@@ -172,9 +182,15 @@ void ElementalStoppingPower::evaluate_grid(Ion moving, const ibeamcore::Layer &m
             const auto position = offset + assembled;
             const auto inBlock = position % GridCache::blockSize;
             const auto length = std::min(grid.size() - assembled, GridCache::blockSize - inBlock);
-            const auto values = gridCache_->get(index, points, originKeV, spacingKeV,
-                                                 position / GridCache::blockSize);
-            const auto *source = values->data() + inBlock;
+            const auto block = position / GridCache::blockSize;
+            const auto key = std::tuple{index, originKeV, spacingKeV, block};
+            auto cached = worker.blocks.find(key);
+            if (cached == worker.blocks.end()) {
+                if (worker.blocks.size() >= 64)
+                    worker.blocks.clear();
+                cached = worker.blocks.emplace(key, gridCache_->get(index, points, originKeV, spacingKeV, block)).first;
+            }
+            const auto *source = cached->second->data() + inBlock;
             auto *destination = grid.data() + assembled;
             for (std::size_t i = 0; i < length; ++i) {
                 destination[i].electronic += concentration * source[i].electronic;

@@ -4,8 +4,8 @@
 
 namespace ibeamsim::reaction_sampling {
 
-inline bool within_tolerance(const cumulant_state::MixtureMoments &coarse,
-                             const cumulant_state::MixtureMoments &fine, double origin,
+inline bool within_tolerance(const cumulant_state::MixtureMoments<> &coarse,
+                             const cumulant_state::MixtureMoments<> &fine, double origin,
                              double detectorSigma, unsigned order, double tolerance) {
     if (!(fine.mass > 0.))
         return coarse.mass == 0.;

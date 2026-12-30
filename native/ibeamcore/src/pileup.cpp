@@ -10,32 +10,42 @@ void times(double t, double l, double tau) {
         l > t || tau < 0)
         throw std::invalid_argument("invalid pileup times");
 }
-void fft(std::vector<std::complex<double>> &a, bool inverse) {
+void square_convolution(PileupWorkspace &work) {
+    auto &a = work.fft;
     const auto n = a.size();
-    for (std::size_t i = 1, j = 0; i < n; ++i) {
-        std::size_t bit = n >> 1;
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-        j ^= bit;
-        if (i < j)
-            std::swap(a[i], a[j]);
-    }
-    for (std::size_t len = 2; len <= n; len *= 2) {
-        const double angle = (inverse ? 2 : -2) * std::numbers::pi / static_cast<double>(len);
-        const auto root = std::polar(1., angle);
-        for (std::size_t i = 0; i < n; i += len) {
-            std::complex<double> w = 1.;
-            for (std::size_t j = 0; j < len / 2; ++j) {
-                auto u = a[i + j], v = a[i + j + len / 2] * w;
-                a[i + j] = u + v;
-                a[i + j + len / 2] = u - v;
-                w *= root;
-            }
+    auto &roots = work.roots;
+    if (roots.size() < n) {
+        const auto first = std::max(std::size_t{2}, roots.size() * 2);
+        roots.resize(n);
+        for (auto len = first; len <= n; len *= 2) {
+            const auto half = len / 2;
+            const auto step = -2. * std::numbers::pi / static_cast<double>(len);
+            for (std::size_t j = 0; j < half; ++j)
+                roots[half + j] = std::polar(1., static_cast<double>(j) * step);
         }
     }
-    if (inverse)
-        for (auto &v : a)
-            v /= static_cast<double>(n);
+    // The forward transform leaves frequencies in bit-reversed order.
+    // Squaring is order independent, and the inverse consumes that order.
+    for (auto len = n; len > 1; len /= 2) {
+        const auto half = len / 2;
+        for (std::size_t i = 0; i < n; i += len)
+            for (std::size_t j = 0; j < half; ++j) {
+                const auto u = a[i + j], v = a[i + half + j];
+                a[i + j] = u + v;
+                a[i + half + j] = (u - v) * roots[half + j];
+            }
+    }
+    for (auto &value : a)
+        value *= value;
+    for (std::size_t len = 2; len <= n; len *= 2) {
+        const auto half = len / 2;
+        for (std::size_t i = 0; i < n; i += len)
+            for (std::size_t j = 0; j < half; ++j) {
+                const auto u = a[i + j], v = a[i + half + j] * std::conj(roots[half + j]);
+                a[i + j] = u + v;
+                a[i + half + j] = u - v;
+            }
+    }
 }
 void disjoint(std::span<const double> a, std::span<double> b) {
     auto x = reinterpret_cast<std::uintptr_t>(a.data()),
@@ -63,13 +73,11 @@ void apply_pileup(std::span<const double> input, std::span<double> output, doubl
     std::fill(w.fft.begin(), w.fft.end(), 0.);
     for (std::size_t i = 0; i < input.size(); ++i)
         w.fft[i] = input[i];
-    fft(w.fft, false);
-    for (auto &v : w.fft)
-        v *= v;
-    fft(w.fft, true);
+    square_convolution(w);
+    const double normalization = 1. / static_cast<double>(n);
     for (std::size_t i = 0; i < output.size(); ++i) {
         const double x = i < input.size() ? input[i] : 0.;
-        output[i] = (l / t) * ((1 - 2 * a * total) * x + a * std::max(0., w.fft[i].real()));
+        output[i] = (l / t) * ((1 - 2 * a * total) * x + a * std::max(0., w.fft[i].real() * normalization));
         if (!std::isfinite(output[i]))
             throw std::invalid_argument("pileup overflow");
     }

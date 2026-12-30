@@ -137,6 +137,12 @@ SpectrumView::SpectrumView(QWidget *parent) : QWidget(parent) {
 void SpectrumView::setData(const Curves *curves, ibeamcore::Detector detector, bool lowerEdges) {
     curves_ = curves; detector_ = detector; lowerEdges_ = lowerEdges; update();
 }
+void SpectrumView::setFitScore(QString score) {
+    if (fitScore_ == score)
+        return;
+    fitScore_ = std::move(score);
+    update();
+}
 void SpectrumView::setDepthProfile(const std::vector<ibeamcore::Layer> &layers,
                                    std::vector<LayerIntervals> intervals) {
     if (!profile_) {
@@ -248,14 +254,25 @@ void SpectrumView::paintEvent(QPaintEvent *) {
 
     const auto rowHeight=static_cast<double>(textHeight+(profile_ ? 2 : 4));
     double keyX=plot.left(), keyY=(profile_ ? 2. : 8.)+rowHeight/2.;
+    double keyRight=plot.right();
+    if (!profile_ && !fitScore_.isEmpty()) {
+        const auto score=painter.fontMetrics().elidedText(fitScore_,Qt::ElideRight,
+                                                        static_cast<int>(plot.width()/2.));
+        const auto width=painter.fontMetrics().horizontalAdvance(score);
+        painter.setPen(palette().text().color());
+        painter.drawText(QRectF(plot.right()-width,8.,width,rowHeight),Qt::AlignRight | Qt::AlignVCenter,score);
+        keyRight-=width+12.;
+    }
     for (const auto &trace : traces) {
         const auto label = painter.fontMetrics().elidedText(trace.label,Qt::ElideRight,
             std::max(0,static_cast<int>(plot.width())-32));
-        const auto width = painter.fontMetrics().horizontalAdvance(label) + 32;
-        if (keyX > plot.left() && keyX + width > plot.right()) {
+        if ((keyX > plot.left() || keyRight < plot.right()) &&
+            keyX + painter.fontMetrics().horizontalAdvance(label) + 32 > keyRight) {
             keyX = plot.left();
             keyY += rowHeight;
+            keyRight = plot.right();
         }
+        const auto width = painter.fontMetrics().horizontalAdvance(label) + 32;
         painter.setPen(QPen(trace.pen.color(),3.));
         painter.drawLine(QPointF(keyX,keyY),QPointF(keyX+14,keyY));
         painter.setPen(palette().text().color());

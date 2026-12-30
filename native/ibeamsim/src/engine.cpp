@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <future>
@@ -23,7 +24,6 @@
 #include <set>
 #include <random>
 #include <thread>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -122,15 +122,18 @@ struct TargetIsotope {
     bool elastic;
     KinematicSolutions atOneKeV;
     std::array<rutherford_screening::Law, 2> rutherfordLaw{};
+    mutable std::array<rutherford_screening::QuadraticInterval, 2> rutherfordQuadratics{};
     std::array<double, 2> angularDerivativePerKeV{};
     std::array<double, 2> acceptanceDerivativePerKeV{};
     ibeamcore::Counts *elementCounts = nullptr;
+    std::size_t destinationIndex = 0;
     mutable std::array<SharedFace, 2> rearFaces{};
     mutable CrossSectionCursor crossSectionCursor{};
     std::vector<double> weightingKnots{};
     std::array<reaction_moments::ScheduleCache::Surface *, 2> weightingLookup{};
     mutable std::array<WeightedFace, 2> weightedRearFaces{};
     bool adaptiveSampling = false;
+    bool directRutherford = false;
 };
 
 using namespace ibeamtransport;
@@ -197,11 +200,11 @@ struct ExitMaterialPath {
 
 struct DetectorContribution {
     ibeamcore::Counts *destination;
-    double lower, upper, sigma, yield, third, fourth = 0.;
+    double mean, variance, yield, third, fourth = 0.;
 };
 
 struct DetectorGroupKey {
-    ibeamcore::Counts *destination;
+    std::size_t destination;
     double energyBin;
     int widthClass;
     bool operator==(const DetectorGroupKey &) const = default;
@@ -210,34 +213,107 @@ struct DetectorGroupKey {
 struct DetectorGroupHash {
     std::size_t operator()(const DetectorGroupKey &key) const {
         return std::hash<double>{}(key.energyBin) ^
-               (std::hash<ibeamcore::Counts *>{}(key.destination) << 1) ^
+               (std::hash<std::size_t>{}(key.destination) << 1) ^
                (std::hash<int>{}(key.widthClass) << 2);
     }
 };
 
+template <unsigned Order>
 struct DetectorGroup {
     DetectorContribution initial;
     double center;
-    cumulant_state::MixtureMoments moments;
+    cumulant_state::MixtureMoments<Order> moments;
     bool mixed = false;
+};
+
+// Keep group slots in worker-local storage across spectra. Node allocation
+// for each occupied group is expensive when many workers assemble at once.
+class DetectorGroupIndex {
+    static constexpr std::size_t empty = std::numeric_limits<std::size_t>::max();
+    struct Slot {
+        DetectorGroupKey key{};
+        std::size_t index = empty;
+    };
+    std::vector<Slot> slots_;
+    std::size_t sparseSize_ = 0;
+    // Use direct indexing for the common energy and width range. Keep
+    // storage bounded per worker and use the sparse index outside it.
+    static constexpr std::size_t energyBins = 1024, widthClasses = 12, destinations = 8;
+    static constexpr auto slabSize = energyBins * widthClasses;
+    std::vector<std::uint32_t> dense_;
+    std::vector<std::size_t> occupied_;
+
+
+    Slot &slot_for(const DetectorGroupKey &key) {
+        const auto mask = slots_.size() - 1;
+        auto index = DetectorGroupHash{}(key) & mask;
+        while (slots_[index].index != empty && slots_[index].key != key)
+            index = (index + 1) & mask;
+        return slots_[index];
+    }
+
+public:
+    void clear() {
+        for (const auto i : occupied_)
+            dense_[i] = 0;
+        occupied_.clear();
+        sparseSize_ = 0;
+        for (auto &slot : slots_)
+            slot.index = empty;
+    }
+
+    std::size_t find_or_add(const DetectorGroupKey &key, std::size_t next) {
+        if (key.destination < destinations && key.widthClass >= 0 &&
+            key.widthClass < widthClasses && key.energyBin >= 0. && key.energyBin < energyBins &&
+            next < std::numeric_limits<std::uint32_t>::max()) {
+            const auto i = key.destination * slabSize + key.widthClass * energyBins +
+                           static_cast<std::size_t>(key.energyBin);
+            if (i >= dense_.size())
+                dense_.resize((key.destination + 1) * slabSize);
+            if (auto &index = dense_[i]; index == 0) {
+                occupied_.push_back(i);
+                index = static_cast<std::uint32_t>(next + 1);
+                return next;
+            } else {
+                return index - 1;
+            }
+        }
+        if (sparseSize_ >= slots_.size() / 2) {
+            std::vector<Slot> larger(std::max(std::size_t{64}, slots_.size() * 2));
+            slots_.swap(larger);
+            for (const auto &slot : larger)
+                if (slot.index != empty)
+                    slot_for(slot.key) = slot;
+        }
+        auto &slot = slot_for(key);
+        if (slot.index == empty) {
+            slot = {key, next};
+            ++sparseSize_;
+        }
+        return slot.index;
+    }
 };
 
 struct Workspace {
     std::vector<DetectorContribution> detectorBatch;
-    std::unordered_map<DetectorGroupKey, std::size_t, DetectorGroupHash> detectorGroupIndex;
-    std::vector<DetectorGroup> detectorGroups;
+    DetectorGroupIndex detectorGroupIndex;
+    std::vector<DetectorGroup<2>> detectorGroups2;
+    std::vector<DetectorGroup<3>> detectorGroups3;
+    std::vector<DetectorGroup<4>> detectorGroups4;
     std::vector<double> edges, pileup, crossSectionBoundaries;
     std::vector<CrossSectionStepInterval> crossSectionIntervals;
     std::vector<double> crossSectionStepCaps;
     std::vector<TargetIsotope> isotopes;
     std::vector<ReactionChannel> channels;
     std::list<MaterialTransport> transportTables;
+    std::list<MaterialTransport> recycledTables;
     ExitMaterialPath exitMaterialPath;
     std::vector<TransportTable *> incidentTables;
     std::deque<ProductRanges> productRanges;
+    ProductRanges *recentProductRanges = nullptr;
     std::weak_ptr<const StoppingPowerProvider> rangeProvider;
     std::weak_ptr<const StragglingCorrections> rangeCorrections;
-    bool rangeQuadratic = false, rangeHasFourth = false;
+    bool rangeQuadratic = false, rangeHasThird = false, rangeHasFourth = false;
     double rangeCutoff = 0, rangeStep = 0;
     bool rangeNuclear = false;
     bool rangeHasVariance = false, rangeHasSkew = false;
@@ -256,6 +332,27 @@ TransportTable *material_table(Workspace &work, Ion ion, const ibeamcore::Layer 
     if (found != tables.end()) {
         tables.splice(tables.begin(), tables, found);
         return &tables.front().table;
+    }
+    if (!work.recycledTables.empty()) {
+        tables.splice(tables.begin(), work.recycledTables, work.recycledTables.begin());
+        auto &entry = tables.front();
+        entry.ion = ion;
+        entry.material.composition = material.species;
+        entry.material.porosity = material.porosityFraction;
+        entry.material.poreDiameter = material.poreDiameter;
+        auto &table = entry.table;
+        table.hasVariance = false;
+        table.failedSteps = 0;
+        table.maximumEnergy = 0.;
+        table.spacing = 0.;
+        table.ranges.clear();
+        table.stoppingPowers.clear();
+        table.varianceIntegral.clear();
+        table.thirdIntegral.clear();
+        table.fourthIntegral.clear();
+        for (auto &integral : table.weakNoise)
+            integral.clear();
+        return &table;
     }
     tables.push_front({ion, {material.species, material.porosityFraction, material.poreDiameter}, {}});
     return &tables.front().table;
@@ -426,6 +523,8 @@ struct CollisionPath {
     std::size_t rangeSteps;
     double rangeSpacing;
     double detectorGroupWidth;
+    double detectorGroupVariance;
+    int detectorGroupOctave;
     const ExitMaterialPath *materialPath;
     std::optional<AngularAcceptance> acceptance;
 };
@@ -545,9 +644,9 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     const bool lookupWeighting = settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup;
     const bool accurateWeighting = settings.crossSection.weighting != CrossSectionWeighting::fast;
     const bool smoothWeighting = settings.crossSection.smoothWeighting.value_or(lookupWeighting);
-    const bool pureRutherford = accurateWeighting &&
-                                settings.crossSection.rutherfordScreening != RutherfordScreening::universal &&
+    const bool pureRutherford = settings.crossSection.rutherfordScreening != RutherfordScreening::universal &&
                                 dynamic_cast<const RutherfordCrossSection *>(&crossSection);
+    const bool rutherfordFallback = pureRutherford || dynamic_cast<const R33CrossSection *>(&crossSection);
     const bool prepareWeighting = accurateWeighting && !pureRutherford &&
         (settings.crossSection.compileWeightingSchedule || smoothWeighting);
     if (prepareWeighting)
@@ -602,7 +701,9 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     auto elements = std::span(result.elemental_spectra).subspan(firstElement);
     work.detectorBatch.clear();
     work.detectorGroupIndex.clear();
-    work.detectorGroups.clear();
+    work.detectorGroups2.clear();
+    work.detectorGroups3.clear();
+    work.detectorGroups4.clear();
     double completedDepth = 0;
     const auto scatteringModel = settings.scattering.smallAngleModel;
     std::optional<multiple_scattering::AngularPath> incidentAngles;
@@ -631,25 +732,41 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
         const double gridSteps = std::ceil((energy - settings.transport.cutoffKeV) / rangeSpacing);
         if (gridSteps >= 1 && gridSteps <= 65536)
             rangeSteps = static_cast<std::size_t>(gridSteps);
-        const bool samePhysics = work.rangeProvider.lock() == settings.stopping.electronic &&
+        const auto sameOwner = [](const auto &a, const auto &b) {
+            return !a.owner_before(b) && !b.owner_before(a);
+        };
+        const bool sameProvider = sameOwner(work.rangeProvider, settings.stopping.electronic);
+        const bool sameCorrections = sameOwner(work.rangeCorrections, settings.straggling.corrections);
+        const bool samePhysics = sameProvider &&
             work.rangeQuadratic == settings.transport.uses_quadratic_deviation() &&
+            work.rangeHasThird == asymmetric &&
             work.rangeHasFourth == carries_fourth(settings) &&
             work.rangeCutoff == settings.transport.cutoffKeV &&
             work.rangeStep == rangeSpacing && work.rangeHasVariance == straggle && work.rangeHasSkew == electronicSkew && work.rangeNuclear == (settings.stopping.nuclear == NuclearStoppingModel::tabulated) &&
             work.rangeStraggling == settings.straggling.model &&
             work.rangeNuclearStraggling == settings.straggling.nuclearModel &&
-            work.rangeCorrections.lock() == settings.straggling.corrections;
+            sameCorrections;
         work.productRanges.clear();
+        work.recentProductRanges = nullptr;
         work.incidentTables.clear();
-        if (!samePhysics)
+        if (!samePhysics) {
             work.transportTables.clear();
+            work.recycledTables.clear();
+        }
         // Keep recently used material tables between candidates. During a
         // measurement the table addresses stay valid for all product plans.
-        while (work.transportTables.size() > 32)
-            work.transportTables.pop_back();
+        while (work.transportTables.size() > 32) {
+            if (work.recycledTables.size() < 8)
+                work.recycledTables.splice(work.recycledTables.begin(), work.transportTables,
+                                           std::prev(work.transportTables.end()));
+            else
+                work.transportTables.pop_back();
+        }
         work.incidentTables.resize(layers.size());
-        work.rangeProvider = settings.stopping.electronic;
+        if (!sameProvider)
+            work.rangeProvider = settings.stopping.electronic;
         work.rangeQuadratic = settings.transport.uses_quadratic_deviation();
+        work.rangeHasThird = asymmetric;
         work.rangeHasFourth = carries_fourth(settings);
         work.rangeCutoff = settings.transport.cutoffKeV;
         work.rangeStep = rangeSpacing;
@@ -658,7 +775,8 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
         work.rangeNuclear = settings.stopping.nuclear == NuclearStoppingModel::tabulated;
         work.rangeStraggling = settings.straggling.model;
         work.rangeNuclearStraggling = settings.straggling.nuclearModel;
-        work.rangeCorrections = settings.straggling.corrections;
+        if (!sameCorrections)
+            work.rangeCorrections = settings.straggling.corrections;
     }
     const ExitMaterialPath *materialPath = nullptr;
     if constexpr (!scatter) {
@@ -697,7 +815,9 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     const CollisionPath path{experiment, foil == experiment.sample.foils.end() ? nullptr : &*foil,
                              crossSection, detected, settings.crossSection.rutherfordScreening,
                              cosOut, cosLab, detectorSigma, incidentUpper, scatter ? &*scatteringGeometry : nullptr, output, work, calibration,
-                             straggle, asymmetric, pureRutherford, rangeSteps, rangeSpacing, detectorGroupWidth, materialPath, acceptance};
+                             straggle, asymmetric, pureRutherford, rangeSteps, rangeSpacing, detectorGroupWidth,
+                             detectorGroupWidth * detectorGroupWidth,
+                             detectorGroupWidth > 0. ? std::ilogb(detectorGroupWidth) : 0, materialPath, acceptance};
     for (std::size_t i = 0; i < layers.size() && energy > settings.transport.cutoffKeV; ++i) {
         const auto &layer = layers[i];
         const auto coefficients = [&]() -> std::span<const multiple_scattering::ElementCoefficient> {
@@ -726,10 +846,12 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
             if (species.concentration == 0)
                 continue;
             ibeamcore::Counts *elementCounts = nullptr;
+            std::size_t destinationIndex = 0;
             if (saveElemental) {
                 const auto element = std::find_if(elements.begin(), elements.end(),
                     [&](const auto &item) { return item.element == species.element; });
                 elementCounts = &element->counts;
+                destinationIndex = 1 + static_cast<std::size_t>(std::distance(elements.begin(), element));
             }
             for (const auto &isotope : ibeamcore::resolved_isotopes(species)) {
                 if (isotope.fraction == 0)
@@ -744,12 +866,16 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                     TargetIsotope target{channel, species.concentration * isotope.fraction,
                                          channel.elastic(), {}, {}};
                     target.elementCounts = elementCounts;
+                    target.destinationIndex = destinationIndex;
                     if (target.elastic && foilStopsElastic)
                         continue;
                     if (target.elastic)
                         target.atOneKeV = two_body(channel, detected, 1, cosLab);
+                    const auto boundaryCount = work.crossSectionBoundaries.size();
                     crossSection.append_energy_boundaries(channel, detected, cosLab,
                                                           work.crossSectionBoundaries);
+                    target.directRutherford = target.elastic && rutherfordFallback &&
+                        boundaryCount == work.crossSectionBoundaries.size();
                     if (adaptive) {
                         crossSection.append_step_intervals(channel, detected, cosLab,
                                                            work.crossSectionIntervals);
@@ -757,7 +883,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                     }
                     for (unsigned j = 0; j < target.atOneKeV.size; ++j) {
                         maximumK = std::max(maximumK, target.atOneKeV.values[j].energyKeV);
-                        if (accurateWeighting)
+                        if (accurateWeighting || target.directRutherford)
                             target.rutherfordLaw[j] = rutherford_screening::compile(
                                 {channel, detected, 1., cosLab, target.atOneKeV.values[j], target.atOneKeV.size, path.screening});
                         if constexpr (scatter)
@@ -1102,10 +1228,26 @@ double ejectile_cross_section(const Ejectile &job) {
     double xs = job.xs;
     if (job.target->elastic) {
         const auto &path = *job.brick->path;
-        auto solution = job.solution;
-        solution.energyKeV *= job.brick->center_energy();
-        xs = brick_cross_section(*job.brick, *job.target, {job.target->channel, path.detected, job.brick->center_energy(),
+        const auto &brick = *job.brick;
+        const double center = brick.center_energy();
+        const auto &law = job.target->rutherfordLaw[job.branch];
+        if (job.target->directRutherford && law) {
+            const double lo = brick.rear.energy, hi = brick.front.energy;
+            if (!brick.averageCrossSection || !(hi > lo && lo > 0.)) {
+                xs = law(center);
+            } else if (law.screening == RutherfordScreening::none) {
+                xs = law.normalization / lo / hi;
+            } else {
+                const double midpoint = std::midpoint(lo, hi);
+                const double offset = (hi - lo) * std::sqrt(3. / 5.) / 2.;
+                xs = (5. * (law(midpoint - offset) + law(midpoint + offset)) + 8. * law(midpoint)) / 18.;
+            }
+        } else {
+            auto solution = job.solution;
+            solution.energyKeV *= center;
+            xs = brick_cross_section(brick, *job.target, {job.target->channel, path.detected, center,
                                         path.cosLab, solution, job.target->atOneKeV.size, path.screening});
+        }
     }
     if (!(xs >= 0) || !std::isfinite(xs))
         throw std::domain_error("invalid differential cross section");
@@ -1118,10 +1260,14 @@ ProductRanges *outgoing_ranges(const CollisionPath &path, const CalculationSetti
     if (!path.rangeSteps || energy <= cutoff)
         return nullptr;
     auto &products = path.work.productRanges;
-    auto product = std::find_if(products.begin(), products.end(), [&](const ProductRanges &entry) {
-        return entry.ion == moving;
-    });
-    std::size_t required = product == products.end() ? path.rangeSteps : product->steps;
+    auto *product = path.work.recentProductRanges;
+    if (!product || product->ion != moving) {
+        const auto found = std::find_if(products.begin(), products.end(), [&](const ProductRanges &entry) {
+            return entry.ion == moving;
+        });
+        product = found == products.end() ? nullptr : &*found;
+    }
+    std::size_t required = product ? product->steps : path.rangeSteps;
     if (energy > cutoff + static_cast<double>(required) * path.rangeSpacing) {
         const double span = std::ceil((energy - cutoff) / 128) * 128;
         const double gridSteps = std::ceil(span / path.rangeSpacing);
@@ -1129,14 +1275,15 @@ ProductRanges *outgoing_ranges(const CollisionPath &path, const CalculationSetti
             return nullptr;
         required = static_cast<std::size_t>(gridSteps);
     }
-    if (product == products.end()) {
+    if (!product) {
         const auto size = path.experiment.sample.layers.size();
         products.push_back({moving, required, std::vector<TransportTable *>(size),
                             std::vector<TransportTable *>(path.foil ? path.foil->layers.size() : 0), {}});
-        product = products.end() - 1;
+        product = &products.back();
     }
     product->steps = required;
-    return &*product;
+    path.work.recentProductRanges = product;
+    return product;
 }
 
 TransportTable *planned_table(Workspace &work, TransportTable *&slot, Ion ion, const ibeamcore::Layer &material) {
@@ -1458,23 +1605,25 @@ double visible_brick_yield(const Ejectile &job, double surviving, double crossin
 
 void deposit_detector(const CalculationSettings &settings, const CollisionPath &path,
                       const DetectorContribution &contribution) {
-    const auto [destination, lower, upper, intrinsicSigma, yield, third, fourth] = contribution;
+    const auto [destination, mean, variance, yield, third, fourth] = contribution;
     const auto &response = settings.detectorResponse;
-    const double sigma = std::hypot(intrinsicSigma, path.detectorSigma);
+    const double detectedVariance = variance + path.detectorSigma * path.detectorSigma;
+    const double sigma = std::sqrt(detectedVariance);
     const bool useMixture = response.reconstruction == SpectrumReconstruction::gaussian_mixture &&
                             sigma > 0. && (third != 0. || fourth != 0.);
     const auto mixture = useMixture
-        ? (carries_fourth(settings) ? ibeamtransport::reconstruct({0., sigma * sigma, third, fourth})
-                                  : ibeamtransport::reconstruct_third_order(0., sigma * sigma, third))
+        ? (carries_fourth(settings) ? ibeamtransport::reconstruct({0., detectedVariance, third, fourth})
+                                  : ibeamtransport::reconstruct_third_order(0., detectedVariance, third))
         : ibeamtransport::GaussianMixture{};
     const bool mixtureMatched = useMixture && mixture.matchedHigherOrders;
     const bool skewed = !mixtureMatched && response.reconstruction != SpectrumReconstruction::gaussian &&
                         sigma > 0. && third != 0.;
-    const auto shape = skewed ? straggling_shape::TwoPieceNormal::from_moments(0., sigma * sigma, third)
+    const auto shape = skewed ? straggling_shape::TwoPieceNormal::from_moments(0., detectedVariance, third)
                               : straggling_shape::TwoPieceNormal{};
     if (settings.channels == 0) {
-        const double responseUpper = upper + (mixtureMatched
-            ? std::max(mixture.centers[0], mixture.centers[1]) + detector_response::responseExtent * mixture.sigma
+        const double responseUpper = mean + (mixtureMatched
+            ? std::max(mixture.centers[0] + detector_response::responseExtent * mixture.sigmas[0],
+                       mixture.centers[1] + detector_response::responseExtent * mixture.sigmas[1])
             : skewed ? shape.mode + detector_response::responseExtent * shape.highSigma
                      : detector_response::responseExtent * sigma);
         if (!std::isfinite(responseUpper))
@@ -1498,24 +1647,24 @@ void deposit_detector(const CalculationSettings &settings, const CollisionPath &
     if (mixtureMatched) {
         for (std::size_t component = 0; component < mixture.weights.size(); ++component)
             if (mixture.weights[component] > 0.)
-                detector_response::accumulate(path.work.edges, counts, lower + mixture.centers[component],
-                    upper + mixture.centers[component], mixture.sigma, yield * mixture.weights[component],
+                detector_response::accumulate(path.work.edges, counts, mean + mixture.centers[component],
+                    mean + mixture.centers[component], mixture.sigmas[component], yield * mixture.weights[component],
                     response.evaluation == GaussianEvaluation::lookup, linearSpacing);
     } else if (skewed)
-        detector_response::accumulate_asymmetric(path.work.edges, counts, lower, upper, shape, yield,
+        detector_response::accumulate_asymmetric(path.work.edges, counts, mean, mean, shape, yield,
                                              settings.detectorResponse.evaluation == GaussianEvaluation::lookup,
                                              linearSpacing);
     else
-        detector_response::accumulate(path.work.edges, counts, lower, upper, sigma, yield,
+        detector_response::accumulate(path.work.edges, counts, mean, mean, sigma, yield,
                                       settings.detectorResponse.evaluation == GaussianEvaluation::lookup, linearSpacing);
 }
 
 void deposit_ejectile(const CalculationSettings &settings, const Ejectile &job,
-                      double lower, double upper, double sigma, double yield, double third = 0., double fourth = 0.) {
+                      double mean, double variance, double yield, double third = 0., double fourth = 0.) {
     if (yield == 0.)
         return;
     const auto &path = *job.brick->path;
-    const DetectorContribution contribution{job.target->elementCounts, lower, upper, sigma, yield, third, fourth};
+    const DetectorContribution contribution{job.target->elementCounts, mean, variance, yield, third, fourth};
     const auto &response = settings.detectorResponse;
     if (response.assembly != SpectrumAssembly::grouped) {
         path.work.detectorBatch.push_back(contribution);
@@ -1527,28 +1676,38 @@ void deposit_ejectile(const CalculationSettings &settings, const Ejectile &job,
         return;
     }
 
-    const double mean = std::midpoint(lower, upper);
-    const double width = upper - lower;
-    const double variance = sigma * sigma + width * width / 12.;
-    const double deviation = std::hypot(std::sqrt(variance), path.detectorSigma);
+    const double detectedVariance = variance + path.detectorSigma * path.detectorSigma;
     const double energyBin = std::floor(mean / groupWidth);
-    if (yield < 0. || deviation < groupWidth || !std::isfinite(energyBin) ||
-        !std::isfinite(variance)) {
-        // Defer narrow and signed contributions without pooling them.
+    if (yield < 0. || detectedVariance < path.detectorGroupVariance || !(detectedVariance > 0.) ||
+        !std::isfinite(energyBin) || !std::isfinite(detectedVariance)) {
         path.work.detectorBatch.push_back(contribution);
         return;
     }
-    // Keep broad and narrow components apart even when their means coincide.
-    const DetectorGroupKey key{contribution.destination, energyBin, std::ilogb(deviation)};
-    auto &groups = path.work.detectorGroups;
-    const auto [entry, inserted] = path.work.detectorGroupIndex.try_emplace(key, groups.size());
-    if (inserted)
-        groups.push_back({contribution, (energyBin + .5) * groupWidth});
-    auto &group = groups[entry->second];
-    group.mixed = !inserted;
-    const double width2 = width * width;
-    group.moments.add(yield, mean - group.center, variance, third, fourth - width2 * width2 / 120.,
-                      carries_fourth(settings));
+    const int varianceExponent = std::ilogb(detectedVariance);
+    const int widthOctave = varianceExponent >> 1;
+    const auto slices = response.groupWidthClassesPerOctave;
+    int widthClass = (widthOctave - path.detectorGroupOctave) * static_cast<int>(slices);
+    if (slices == 2) {
+        widthClass += (varianceExponent & 1);
+    } else if (slices == 3) {
+        const double scaled = std::scalbn(detectedVariance, -2 * widthOctave);
+        widthClass += (scaled >= 1.5874010519681994) + (scaled >= 2.5198420997897464);
+    }
+    const DetectorGroupKey key{job.target->destinationIndex, energyBin, widthClass};
+    const auto add = [&](auto &groups) {
+        const auto index = path.work.detectorGroupIndex.find_or_add(key, groups.size());
+        const bool inserted = index == groups.size();
+        if (inserted)
+            groups.push_back({contribution, (energyBin + .5) * groupWidth});
+        auto &group = groups[index];
+        group.mixed = !inserted;
+        group.moments.add(yield, mean - group.center, variance, third, fourth);
+    };
+    switch (settings.transport.cumulantMaxOrder) {
+    case 2: add(path.work.detectorGroups2); break;
+    case 3: add(path.work.detectorGroups3); break;
+    case 4: add(path.work.detectorGroups4); break;
+    }
 }
 
 void flush_detector(const IBeamEngine &simulator, const CalculationSettings &settings, const CollisionPath &path) {
@@ -1558,18 +1717,22 @@ void flush_detector(const IBeamEngine &simulator, const CalculationSettings &set
             throw std::runtime_error("simulation cancelled");
         deposit_detector(settings, path, contribution);
     }
-    for (const auto &group : path.work.detectorGroups) {
-        if ((index++ % 256 == 0) && simulator.stopped())
-            throw std::runtime_error("simulation cancelled");
-        if (!group.mixed) {
-            deposit_detector(settings, path, group.initial);
-            continue;
+    const auto flush = [&](const auto &groups) {
+        for (const auto &group : groups) {
+            if ((index++ % 256 == 0) && simulator.stopped())
+                throw std::runtime_error("simulation cancelled");
+            if (!group.mixed) {
+                deposit_detector(settings, path, group.initial);
+                continue;
+            }
+            const auto moments = group.moments.cumulants(group.center);
+            deposit_detector(settings, path, {group.initial.destination, moments.mean, moments.variance,
+                group.moments.mass, moments.third, moments.fourth});
         }
-        const auto moments = group.moments.cumulants(group.center, carries_fourth(settings));
-        deposit_detector(settings, path, {group.initial.destination, moments.mean, moments.mean,
-            std::sqrt(moments.variance), group.moments.mass,
-            settings.transport.cumulantMaxOrder >= 3 ? moments.third : 0., moments.fourth});
-    }
+    };
+    flush(path.work.detectorGroups2);
+    flush(path.work.detectorGroups3);
+    flush(path.work.detectorGroups4);
 }
 
 template <bool scatter>
@@ -1645,7 +1808,7 @@ void render_ejectile(const IBeamEngine &simulator, const CalculationSettings &se
     const double mean = std::midpoint(lower, upper);
     const double width = upper - lower;
     const double width2 = width * width;
-    deposit_ejectile(settings, job, mean, mean, std::sqrt(intrinsicVariance + width2 / 12.), yield,
+    deposit_ejectile(settings, job, mean, intrinsicVariance + width2 / 12., yield,
                     third, carries_fourth(settings) ? fourth - width2 * width2 / 120. : 0.);
 }
 
@@ -1653,20 +1816,24 @@ void deposit_cumulant_segment(const CalculationSettings &settings, const Ejectil
                               const FaceArrival &front, const FaceArrival &center, const FaceArrival &back,
                               double frontYield, double centerYield, double backYield) {
     const double origin = centerYield > 0. ? center.energy : frontYield > 0. ? front.energy : back.energy;
-    cumulant_state::MixtureMoments moments;
-    const bool retainFourth = carries_fourth(settings);
-    const auto add = [&](const FaceArrival &face, double yield) {
-        if (yield > 0.)
-            moments.add(yield, face.energy - origin, face.variance,
-                        face.third, face.fourth, retainFourth);
+    const auto deposit = [&]<unsigned Order>() {
+        cumulant_state::MixtureMoments<Order> moments;
+        const auto add = [&](const FaceArrival &face, double yield) {
+            if (yield > 0.)
+                moments.add(yield, face.energy - origin, face.variance, face.third, face.fourth);
+        };
+        add(front, frontYield);
+        add(center, centerYield);
+        add(back, backYield);
+        if (moments.mass > 0.) {
+            const auto state = moments.cumulants(origin);
+            deposit_ejectile(settings, job, state.mean, state.variance, moments.mass, state.third, state.fourth);
+        }
     };
-    add(front, frontYield);
-    add(center, centerYield);
-    add(back, backYield);
-    if (moments.mass > 0.) {
-        const auto state = moments.cumulants(origin, retainFourth);
-        deposit_ejectile(settings, job, state.mean, state.mean, std::sqrt(state.variance), moments.mass,
-                         job.brick->path->asymmetric ? state.third : 0., state.fourth);
+    switch (settings.transport.cumulantMaxOrder) {
+    case 2: deposit.template operator()<2>(); break;
+    case 3: deposit.template operator()<3>(); break;
+    case 4: deposit.template operator()<4>(); break;
     }
 }
 
@@ -1684,12 +1851,33 @@ bool uses_rutherford(const CollisionPath &path, const Ejectile &job,
 
 std::optional<reaction_moments::WeightedReaction> weight_rutherford(
     const CollisionPath &path, const Ejectile &job, cumulant_state::Cumulants input,
-    unsigned order, double cutoff, double tolerance) {
+    unsigned order, double cutoff, const CrossSectionSettings &settings) {
     const double sigma = std::sqrt(std::max(0., input.variance));
     const double extent = 8. * sigma;
     if (extent > .3 * input.mean || input.mean - extent <= cutoff || input.mean + extent > path.incidentUpper)
         return std::nullopt;
     const auto &law = job.target->rutherfordLaw[job.branch];
+    const double tolerance = settings.weightingTolerance;
+    if (settings.reuseRutherfordQuadratics && tolerance == 0. && sigma > 0. &&
+        law.screening != RutherfordScreening::none) {
+        auto &fit = job.target->rutherfordQuadratics[job.branch];
+        if (!fit.covers(input.mean, extent)) {
+            const double radius = std::max(.04 * input.mean, extent + .0125 * input.mean);
+            if (radius <= .075 * input.mean) {
+                const auto next = rutherford_screening::QuadraticInterval::fit(law, input.mean, radius);
+                if (next.radius > 0.)
+                    fit = next;
+            }
+        }
+        if (fit.covers(input.mean, extent)) {
+            const double shift = (input.mean - fit.origin) / fit.radius;
+            const double scale = sigma / fit.radius;
+            if (auto weighted = cumulant_reaction::quadratic_standardized(input, order, sigma,
+                fit.value + shift * (fit.linear + shift * fit.quadratic),
+                scale * (fit.linear + 2. * shift * fit.quadratic), scale * scale * fit.quadratic))
+                return weighted;
+        }
+    }
     const double center = law(input.mean);
     if (tolerance > 0. && sigma > 0. && center > 0. && extent <= .125 * input.mean &&
         (law.screening != RutherfordScreening::lecuyer || input.mean - extent > 1.25 * law.potential)) {
@@ -1756,7 +1944,7 @@ bool render_smooth_weighted_brick(const IBeamEngine &simulator, const Calculatio
         const double third = path.asymmetric ? std::lerp(brick.front.third, brick.rear.third, position) : 0.;
         const double fourth = std::lerp(brick.front.fourth, brick.rear.fourth, position);
         const cumulant_state::Cumulants state{energy, variance, third, fourth};
-        const auto result = rutherford ? weight_rutherford(path, job, state, order, cutoff, settings.crossSection.weightingTolerance)
+        const auto result = rutherford ? weight_rutherford(path, job, state, order, cutoff, settings.crossSection)
             : cumulant_reaction::quadratic(state, order, region->radius, region->at(energy - region->radius),
                 region->at(energy), region->at(energy + region->radius));
         return result.value_or(reaction_moments::WeightedReaction{0., energy, 0.});
@@ -1902,8 +2090,8 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
                     const double fourth = input.fourth;
                     const cumulant_state::Cumulants state{incident, variance, third, fourth};
                     if (plan.rutherford) {
-                        if (const auto weighted = weight_rutherford(path, job, state, order, cutoff,
-                                                                   settings.crossSection.weightingTolerance))
+                            if (const auto weighted = weight_rutherford(path, job, state, order, cutoff,
+                                                                       settings.crossSection))
                             return *weighted;
                     } else if (const auto *region = plan.region) {
                         if (const auto weighted = cumulant_reaction::quadratic(state, order, region->radius,
@@ -1926,7 +2114,7 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
                     }
                     const auto weighted = cumulant_reaction::integrate(path.crossSection, query, branch, state,
                         order, cutoff, path.incidentUpper, knots, schedule, job.target->rutherfordLaw[branch],
-                        path.pureRutherford, *shape, rules);
+                        path.pureRutherford, *shape, rules, target.elastic ? &target.atOneKeV : nullptr);
                     product = weighted.outgoing;
                     return weighted.incident;
                 }();
@@ -2186,7 +2374,8 @@ IBeamEngine::IBeamEngine(CalculationSettings settings, std::size_t workers,
     if ((response.assembly != SpectrumAssembly::batched &&
          response.assembly != SpectrumAssembly::grouped) ||
         !(response.groupWidthKeV >= 0.) || !std::isfinite(response.groupWidthKeV) ||
-        !(response.groupWidthFwhmFraction > 0. && response.groupWidthFwhmFraction <= 1.))
+        !(response.groupWidthFwhmFraction > 0. && response.groupWidthFwhmFraction <= 1.) ||
+        response.groupWidthClassesPerOctave < 1 || response.groupWidthClassesPerOctave > 3)
         throw std::invalid_argument("invalid spectrum assembly settings");
     if (settings_.pileup.resolvingTimeS &&
         (!std::isfinite(*settings_.pileup.resolvingTimeS) || *settings_.pileup.resolvingTimeS < 0))
@@ -2502,10 +2691,12 @@ std::string IBeamEngine::provenance() const {
                   ";outgoing-step-mode=" + (settings_.transport.outgoing.mode == StepMode::adaptive ? "adaptive" : "fixed") +
                   ";reaction-sampling-tolerance=" + std::to_string(settings_.crossSection.reactionSamplingTolerance) +
                   ";weighting-tolerance=" + std::to_string(settings_.crossSection.weightingTolerance) +
+                  ";reuse-rutherford-quadratics=" + std::to_string(settings_.crossSection.reuseRutherfordQuadratics) +
                   ";cumulant-order=" + std::to_string(settings_.transport.cumulantMaxOrder) +
                   ";microscopic-third-rate=" + std::to_string(static_cast<int>(settings_.transport.microscopicThirdRate)) +
                   ";spectrum-reconstruction=" + std::to_string(static_cast<int>(settings_.detectorResponse.reconstruction)) +
                   ";spectrum-assembly=" + std::to_string(static_cast<int>(settings_.detectorResponse.assembly)) +
+                  ";assembly-width-classes-per-octave=" + std::to_string(settings_.detectorResponse.groupWidthClassesPerOctave) +
                   ";assembly-group-width-kev=" + std::to_string(settings_.detectorResponse.groupWidthKeV) +
                   ";assembly-group-width-fwhm-fraction=" + std::to_string(settings_.detectorResponse.groupWidthFwhmFraction) +
                   ";gaussian-lookup=" + std::to_string(settings_.detectorResponse.evaluation == GaussianEvaluation::lookup) +

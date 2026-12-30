@@ -139,7 +139,8 @@ inline std::span<const double> correction_grid(const IBeamEngine &simulator,
         std::vector<double> mixture;
     };
     thread_local Cache cache;
-    if (cache.provider.lock() != settings.straggling.corrections ||
+    if (cache.provider.owner_before(settings.straggling.corrections) ||
+        settings.straggling.corrections.owner_before(cache.provider) ||
         cache.cutoff != settings.transport.cutoffKeV || cache.spacing != spacing) {
         cache.provider = settings.straggling.corrections;
         cache.cutoff = settings.transport.cutoffKeV;
@@ -278,15 +279,20 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
             previous = next;
         }
         if (withVariance && settings.transport.uses_quadratic_deviation() && size >= 3) {
+            const bool weakNoiseThird = settings.transport.cumulantMaxOrder >= 3;
             thread_local std::vector<double> varianceRates;
-            varianceRates.resize(size + 1);
-            for (std::size_t i = 0; i <= size; ++i) {
-                const double power = table.stoppingPowers[i];
-                varianceRates[i] = baseRate + (corrections.empty() ? 0. : scale * corrections[i]) +
-                                   poreRate * power * power;
+            if (weakNoiseThird) {
+                varianceRates.resize(size + 1);
+                for (std::size_t i = 0; i <= size; ++i) {
+                    const double power = table.stoppingPowers[i];
+                    varianceRates[i] = baseRate + (corrections.empty() ? 0. : scale * corrections[i]) +
+                                       poreRate * power * power;
+                }
             }
-            table.weakNoise = build_weak_noise_integrals(spacing, table.stoppingPowers,
-                                                        varianceRates, table.varianceIntegral);
+            thread_local WeakNoiseIntegrals pending;
+            build_weak_noise_integrals(pending, spacing, table.stoppingPowers,
+                                       varianceRates, table.varianceIntegral, weakNoiseThird);
+            pending.swap(table.weakNoise);
         }
         return true;
     };

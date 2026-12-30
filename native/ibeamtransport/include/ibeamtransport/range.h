@@ -13,6 +13,8 @@ using WeakNoiseIntegrals = std::array<std::vector<double>, 5>;
 
 WeakNoiseIntegrals build_weak_noise_integrals(double spacing, std::span<const double> power,
     std::span<const double> varianceRates, std::span<const double> j2);
+void build_weak_noise_integrals(WeakNoiseIntegrals &output, double spacing, std::span<const double> power,
+    std::span<const double> varianceRates, std::span<const double> j2, bool withThird);
 
 struct WeakNoiseCorrection {
     double mean = 0., third = 0.;

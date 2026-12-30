@@ -9,6 +9,7 @@ namespace ibeamcore::processing {
 struct PileupWorkspace {
     std::vector<std::complex<double>> fft;
     ibeamcore::Counts convolution;
+    std::vector<std::complex<double>> roots;
 };
 struct ParabolicPileupWorkspace {
     Counts root, scaled, loss, complete;

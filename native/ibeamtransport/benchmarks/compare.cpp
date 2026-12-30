@@ -205,7 +205,7 @@ void analytic_checks() {
           "absorption and zero-thickness identity");
     const auto shape = reconstruct(*moments);
     check(shape.matchedHigherOrders && shape.weights[0] > 0. && shape.weights[1] > 0. &&
-          shape.sigma > 0., "positive cumulant reconstruction");
+          shape.sigmas[0] > 0., "positive cumulant reconstruction");
 }
 
 void run(bool checksOnly) {

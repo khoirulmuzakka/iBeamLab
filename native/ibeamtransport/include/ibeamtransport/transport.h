@@ -48,12 +48,14 @@ struct Cumulants {
 };
 
 struct GaussianMixture {
-    double sigma;
+    std::array<double, 2> sigmas;
     std::array<double, 2> centers;
     std::array<double, 2> weights;
     bool matchedHigherOrders;
     IBEAMTRANSPORT_API double cdf(double energy) const;
 };
+/// Match up to the fourth cumulant when the moments admit one of the supported
+/// shapes. Symmetric positive excess uses two centered components of unequal width.
 IBEAMTRANSPORT_API GaussianMixture reconstruct(Cumulants cumulants);
 /// Match mean, variance and skew using a shared-width Gaussian mixture.
 /// The between-component variance is capped at half the total variance.

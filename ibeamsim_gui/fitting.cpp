@@ -324,7 +324,10 @@ QWidget *Window::buildFitting() {
         try { storeFittingSettings(); }
         catch (const std::invalid_argument &) {
             // Save and Start fit report incomplete or invalid table entries.
+            plot_->setFitScore("χ² unavailable (check ROIs)");
+            return;
         }
+        plot_->setFitScore(simulationFitScore());
     };
     const auto append=[this,store](std::int64_t low,std::int64_t high,double weight,const std::string &loss) {
         const QSignalBlocker block(fitRegions_);
@@ -1020,11 +1023,11 @@ QString Window::simulationFitScore() const {
                     cost+=region.weight*ibeamfit::loss_value(*region.loss,data->second[i],theory);
                 }
         if (std::isfinite(cost))
-            return QString(" · χ² %1").arg(cost,0,'g',7);
+            return QString("χ² %1").arg(cost,0,'g',7);
     } catch (const std::invalid_argument &) {
-        return " · χ² unavailable (check ROIs)";
+        return "χ² unavailable (check ROIs)";
     }
-    return " · χ² unavailable";
+    return "χ² unavailable";
 }
 
 void Window::stopCalculation() {
@@ -1152,7 +1155,7 @@ bool Window::smokeFit(const fs::path &destination) {
     const double exposure=experiment.setup.measurements.front().acquisition.effective_particles_sr();
     curves_["Experimental"]=starting.spectra.front().counts;
     curves_["Simulated"]=curves_["Experimental"];
-    if (simulationFitScore()!=" · χ² 0")
+    if (simulationFitScore()!="χ² 0")
         return false;
     for (auto &value:curves_["Experimental"])
         value*=1.1;
