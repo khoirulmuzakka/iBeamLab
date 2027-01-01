@@ -234,15 +234,34 @@ inline void accumulate_asymmetric(std::span<const double> edges, std::span<doubl
         counts[index++] += yield * (next - previous);
         previous = next;
     };
+    if (!interval && useLookup) {
+        const double midpoint = std::midpoint(lower, upper);
+        const double lowMass = normalization * shape.lowSigma;
+        const double highMass = normalization * shape.highSigma;
+        const double lowErfScale = 1. / (shape.lowSigma * std::numbers::sqrt2);
+        const double highErfScale = 1. / (shape.highSigma * std::numbers::sqrt2);
+        const auto offset = [&](double edge) { return (edge - midpoint) - shape.mode; };
+        const auto leftCdf = [&](double x) { return lowMass * (.5 * (1. + lookup_erf(x * lowErfScale))); };
+        const auto rightCdf = [&](double x) { return 1. - highMass * (.5 * (1. + lookup_erf(-x * highErfScale))); };
+        const double initial = offset(edges[index]);
+        double previous = initial <= 0. ? leftCdf(initial) : rightCdf(initial);
+        for (; index < counts.size() && edges[index] <= end;) {
+            const double x = offset(edges[index + 1]);
+            if (x > 0.)
+                break;
+            depositBin(leftCdf(x), previous);
+        }
+        while (index < counts.size() && edges[index] <= end)
+            depositBin(rightCdf(offset(edges[index + 1])), previous);
+        return;
+    }
     if (!tabulatedInterval) {
         const auto cumulative = [&](double edge) {
             if (interval)
                 return std::clamp((shape.cdf_integral(edge - lower) - shape.cdf_integral(edge - upper)) *
                                   inverseWidth, 0., 1.);
             const auto energy = edge - std::midpoint(lower, upper);
-            return useLookup ? shape.cdf(energy, [](double z) {
-                return .5 * (1. + lookup_erf(z / std::numbers::sqrt2));
-            }) : shape.cdf(energy);
+            return shape.cdf(energy);
         };
         double previous = cumulative(edges[index]);
         while (index < counts.size() && edges[index] <= end)

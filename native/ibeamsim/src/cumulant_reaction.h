@@ -482,7 +482,37 @@ inline WeightedResult integrate_moments(const DifferentialCrossSection &provider
                     visit(left, right);
                 }
             };
-            if (screened || ratio) {
+            if (ratio && b - a < 4.) {
+                // The ratio ordinate is linear within this interval. Use a
+                // shorter rule when both the Gaussian and inverse-square
+                // factors vary slowly across it.
+                const auto accumulate = [&](double z, double factor) {
+                    const double energy = center + width * z;
+                    const double ordinate = segment->valueAtLower +
+                                            segment->slope * (energy - segment->lower);
+                    const double inverseEnergy = 1. / energy;
+                    const double rate = std::max(0., ordinate) * law.normalization *
+                                        inverseEnergy * inverseEnergy;
+                    const double mass = weight * factor * reaction_moments::density(z) * rate;
+                    moments.add(mass, energy - input.mean, 0., 0., 0., order >= 4);
+                };
+                const double spanZ = b - a;
+                const double half = .5 * spanZ;
+                const double mid = std::midpoint(a, b);
+                const double lowEnergy = center + width * a;
+                if (spanZ >= .1 && spanZ <= .75 &&
+                    spanZ * std::max(std::abs(a), std::abs(b)) <= 2. &&
+                    spanZ * width <= .05 * lowEnergy) {
+                    constexpr double inner = .3399810435848563, outer = .8611363115940526;
+                    constexpr double innerWeight = .6521451548625461, outerWeight = .3478548451374539;
+                    accumulate(mid - half * inner, half * innerWeight);
+                    accumulate(mid + half * inner, half * innerWeight);
+                    accumulate(mid - half * outer, half * outerWeight);
+                    accumulate(mid + half * outer, half * outerWeight);
+                } else {
+                    visit_normal_panels(a, b, accumulate);
+                }
+            } else if (screened || ratio) {
                 integrate_coulomb(a, b);
             } else {
                 visit(a, b);

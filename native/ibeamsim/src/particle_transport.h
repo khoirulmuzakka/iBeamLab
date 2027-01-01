@@ -4,7 +4,7 @@
 
 #include <ibeamcore/isotopes.h>
 #include <ibeamsim/engine.h>
-#include <ibeamtransport/range.h>
+#include <ibeamtransport/transport.h>
 
 #include <map>
 #include <numeric>
@@ -35,7 +35,7 @@ inline double bohr_variance_rate(const ibeamcore::Layer &material, Ion particle)
 
 inline bool has_electronic_skew(const CalculationSettings &settings) {
     return settings.transport.microscopicThirdRate == MicroscopicThirdRate::free_electron &&
-           settings.transport.cumulantMaxOrder >= 3 &&
+           settings.spectrum_cumulant_order() >= 3 &&
            settings.straggling.model != StragglingModel::none;
 }
 
@@ -56,7 +56,7 @@ inline double electronic_fourth_loss_per_energy_squared(const ibeamcore::Layer &
 }
 
 inline bool carries_fourth(const CalculationSettings &settings) {
-    return settings.transport.cumulantMaxOrder >= 4;
+    return settings.spectrum_cumulant_order() >= 4;
 }
 
 inline double cube(double value) { return value * value * value; }
@@ -178,10 +178,12 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
     if (size < oldSize || (table.failedSteps && size >= table.failedSteps))
         return;
     const auto start = oldSize == 0 ? 0 : oldSize - 1;
-    const bool withThird = withVariance && has_electronic_skew(settings);
-    const double thirdRate = withThird ? electronic_third_loss_per_energy(material, moving) : 0.;
+    const bool generalPerturbation = withVariance && settings.transport.cumulantPerturbationOrder > 0;
+    const bool withThird = withVariance && settings.spectrum_cumulant_order() >= 3;
+    const double thirdRate = withThird && has_electronic_skew(settings)
+        ? electronic_third_loss_per_energy(material, moving) : 0.;
     const bool withFourth = withVariance && carries_fourth(settings);
-    const double fourthRate = withFourth && settings.straggling.model != StragglingModel::none
+    const double fourthRate = withFourth && has_electronic_skew(settings)
         ? electronic_fourth_loss_per_energy_squared(material, moving) : 0.;
     const auto restore = [&] {
         if (withFourth)
@@ -278,21 +280,30 @@ inline void build_ranges(TransportTable &table, const IBeamEngine &simulator,
             }
             previous = next;
         }
-        if (withVariance && settings.transport.uses_quadratic_deviation() && size >= 3) {
-            const bool weakNoiseThird = settings.transport.cumulantMaxOrder >= 3;
-            thread_local std::vector<double> varianceRates;
-            if (weakNoiseThird) {
-                varianceRates.resize(size + 1);
-                for (std::size_t i = 0; i <= size; ++i) {
+        if (generalPerturbation) {
+            const double minimum = settings.transport.cutoffKeV;
+            const bool microscopic = settings.transport.microscopicThirdRate == MicroscopicThirdRate::free_electron &&
+                                     settings.straggling.model != StragglingModel::none;
+            constexpr double electronMass = .000548579909065;
+            const double mass = moving.massU + electronMass;
+            const double transferFraction = 4. * electronMass * moving.massU / (mass * mass);
+            const double bohr = microscopic ? bohr_variance_rate(material, moving) : 0.;
+            table.perturbation = std::make_shared<CumulantPerturbationTable>(
+                EnergyGrid{minimum, spacing, size}, settings.transport.cumulantPerturbationOrder,
+                settings.spectrum_cumulant_order(),
+                [&](double energy, std::span<double> rates) {
+                    const auto i = static_cast<std::size_t>(std::llround((energy - minimum) / spacing));
+                    if (i % 128 == 0 && simulator.stopped())
+                        throw std::runtime_error("simulation cancelled");
                     const double power = table.stoppingPowers[i];
-                    varianceRates[i] = baseRate + (corrections.empty() ? 0. : scale * corrections[i]) +
-                                       poreRate * power * power;
-                }
-            }
-            thread_local WeakNoiseIntegrals pending;
-            build_weak_noise_integrals(pending, spacing, table.stoppingPowers,
-                                       varianceRates, table.varianceIntegral, weakNoiseThird);
-            pending.swap(table.weakNoise);
+                    rates[0] = baseRate + (corrections.empty() ? 0. : scale * corrections[i]) + poreRate * power * power;
+                    double moment = -bohr * transferFraction * energy;
+                    for (std::size_t j = 1; j < rates.size(); ++j) {
+                        rates[j] = moment / (j + 1);
+                        moment *= -transferFraction * energy;
+                    }
+                    return power;
+                });
         }
         return true;
     };
@@ -320,6 +331,11 @@ struct SegmentPowers {
     bool available = false;
 };
 
+inline bool usable_perturbation(Cumulants result) {
+    return result.variance >= 0. && std::isfinite(result.variance) && std::isfinite(result.mean) &&
+           std::isfinite(result.third) && std::isfinite(result.fourth);
+}
+
 template <bool scatter = false>
 double range_transport(const TransportTable &table, double cutoff, double energy, double distance,
                        double *variance, SegmentPowers *powers = nullptr, double *third = nullptr, double *fourth = nullptr) {
@@ -329,6 +345,20 @@ double range_transport(const TransportTable &table, double cutoff, double energy
                                        variance != nullptr || withThird || fourth, withThird && !table.thirdIntegral.empty(), needPowers);
     if (arrival.energy <= cutoff)
         return arrival.energy;
+    if (variance && table.perturbation) {
+        const auto result = table.perturbation->between(
+            {energy, *variance, third ? *third : 0., fourth ? *fourth : 0.}, arrival.energy);
+        if (usable_perturbation(result)) {
+            if (needPowers)
+                *powers = {arrival.initialPower, arrival.finalPower, true};
+            *variance = result.variance;
+            if (third)
+                *third = result.third;
+            if (fourth)
+                *fourth = result.fourth;
+            return std::clamp(result.mean, cutoff, energy);
+        }
+    }
     if (withThird)
         *third = cube(arrival.finalPower) * (*third / cube(arrival.initialPower) - arrival.addedThird);
     if (fourth && !table.fourthIntegral.empty()) {
@@ -343,14 +373,7 @@ double range_transport(const TransportTable &table, double cutoff, double energy
         return arrival.energy;
     const double normalized = *variance / (arrival.initialPower * arrival.initialPower);
     *variance = arrival.finalPower * arrival.finalPower * (normalized + arrival.addedVariance);
-    const auto correction = weak_noise_correction(table.weakNoise, table.varianceIntegral,
-        arrival.start, arrival.end, normalized, arrival.finalPower, withThird);
-    const double corrected = arrival.energy + correction.mean;
-    if (corrected <= cutoff || corrected >= energy)
-        return arrival.energy;
-    if (withThird)
-        *third += correction.third;
-    return corrected;
+    return arrival.energy;
 }
 
 template <bool scatter = false>
@@ -373,7 +396,7 @@ double transport(const IBeamEngine &simulator, const CalculationSettings &settin
         ? layer_geometry::pore_path_variance_rate(material) : 0.;
     const double initialDistance = distance;
     const double thirdRate = third && has_electronic_skew(settings) ? electronic_third_loss_per_energy(material, moving) : 0.;
-    const double fourthRate = fourth && settings.straggling.model != StragglingModel::none
+    const double fourthRate = fourth && has_electronic_skew(settings)
         ? electronic_fourth_loss_per_energy_squared(material, moving) : 0.;
     while (distance > 0 && energy > settings.transport.cutoffKeV) {
         if (simulator.stopped())

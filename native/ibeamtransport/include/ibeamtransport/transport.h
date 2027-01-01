@@ -4,6 +4,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 
 #if defined(_WIN32) && defined(IBEAMLAB_SHARED)
@@ -80,6 +81,39 @@ private:
     TransportTable range_;
     std::array<std::vector<double>, 3> integrals_;
     WeakNoiseIntegrals corrections_;
+};
+
+// Fill signed local rates g_2, ..., g_(retainedCumulants+order). The return value is stopping.
+using PerturbationRates = std::function<double(double energy, std::span<double> rates)>;
+// Operator expansion about deterministic stopping, with independent
+// perturbation order K and number N of retained output cumulants.
+class CumulantPerturbationTable {
+    struct Data;
+
+public:
+    class PreparedEntrance {
+        friend class CumulantPerturbationTable;
+        std::shared_ptr<const Data> owner_;
+        RangePoint point_{};
+        Cumulants input_{};
+        std::vector<double> normalized_;
+        std::vector<double> products_;
+    };
+
+    IBEAMTRANSPORT_API CumulantPerturbationTable(EnergyGrid grid, unsigned order,
+        unsigned retainedCumulants, const PerturbationRates &rates);
+    IBEAMTRANSPORT_API std::optional<Cumulants> propagate(Cumulants input, double thickness) const;
+    IBEAMTRANSPORT_API Cumulants between(Cumulants input, double exitReferenceEnergy) const;
+    IBEAMTRANSPORT_API PreparedEntrance prepare(Cumulants input) const;
+    IBEAMTRANSPORT_API Cumulants between(const PreparedEntrance &input, double exitReferenceEnergy) const;
+    // Ordered physical cumulants starting at C_1. Input may include up to N+K
+    // cumulants. Missing input and output slots beyond N are zero.
+    IBEAMTRANSPORT_API bool propagate(std::span<const double> input, double thickness,
+                                     std::span<double> output) const;
+    IBEAMTRANSPORT_API std::size_t storage_bytes() const;
+
+private:
+    std::shared_ptr<const Data> data_;
 };
 
 // Uniform physical-energy cells starting at zero. The final state is absorbed

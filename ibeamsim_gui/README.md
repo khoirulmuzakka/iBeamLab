@@ -23,11 +23,12 @@ to capture the pre-pileup element contributions. Smoothing affects display
 only. CSV export writes the original counts.
 
 The **Calculation** tab uses cumulant-first transport. The project template
-defaults to order 2, quadratic deviation, fast weighting, grouped
-assembly, and pair-sum pileup. The complete TOML example is in
-`isim/template.isim`. Set `cumulant_max_order` to 2, 3, or 4 and choose
-`deviation_approximation_order` as `linear` or `quadratic`. Gaussian mixture
-reconstruction is available at orders 3 and 4.
+defaults to perturbation order 0 and Auto retained cumulants. Set
+`cumulant_perturbation_order` and `retained_cumulants` independently in the
+Calculation tab or in `isim/template.isim`. Auto selects two cumulants for Gaussian reconstruction, three for
+two-piece normal, and four for Gaussian mixture. The desktop also supports
+explicit counts of two, three, or four. Gaussian mixture reconstruction requires
+at least three retained cumulants.
 
 The desktop app always uses grouped assembly. It combines compatible contributions by detected energy,
 width, and spectrum, then reconstructs one response per group. It can reduce

@@ -4,17 +4,18 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <span>
 #include <vector>
 
 namespace ibeamtransport {
 
+class CumulantPerturbationTable;
+
 using WeakNoiseIntegrals = std::array<std::vector<double>, 5>;
 
 WeakNoiseIntegrals build_weak_noise_integrals(double spacing, std::span<const double> power,
     std::span<const double> varianceRates, std::span<const double> j2);
-void build_weak_noise_integrals(WeakNoiseIntegrals &output, double spacing, std::span<const double> power,
-    std::span<const double> varianceRates, std::span<const double> j2, bool withThird);
 
 struct WeakNoiseCorrection {
     double mean = 0., third = 0.;
@@ -28,7 +29,7 @@ struct TransportTable {
     double maximumEnergy = 0;
     double spacing = 0;
     std::vector<double> ranges, stoppingPowers, varianceIntegral, thirdIntegral, fourthIntegral;
-    WeakNoiseIntegrals weakNoise;
+    std::shared_ptr<const CumulantPerturbationTable> perturbation;
 };
 
 struct RangePoint {

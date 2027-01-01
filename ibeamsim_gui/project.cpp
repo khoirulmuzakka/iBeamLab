@@ -5,6 +5,7 @@
 #include <QSaveFile>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <numbers>
 #include <sstream>
 #include <stdexcept>
@@ -208,6 +209,9 @@ Project Project::open(const fs::path &path) {
         throw std::invalid_argument("Expected an iBeamSim version 2 project");
     if (project.document.contains("fitting") && !project.document["fitting"].is_table())
         throw std::invalid_argument("Expected a table for fitting settings");
+    if (auto *response = project.document["calculation"]["detector_response"].as_table();
+        response && (*response)["reconstruction"].value_or("") == std::string_view("automatic"))
+        response->insert_or_assign("reconstruction", "gaussian");
     rebaseAssets(project, project.file.parent_path(), false);
     const auto experiment=project.experiment();
     experiment.validate();
@@ -220,6 +224,11 @@ Project Project::open(const fs::path &path) {
 void Project::save(const fs::path &path) {
     experiment().validate();
     auto copy = *this;
+    if (auto *transport = copy.document["calculation"]["transport"].as_table();
+        transport) {
+        transport->erase("deviation_approximation_order");
+        transport->erase("cumulant_max_order");
+    }
     const auto destination = fs::absolute(path);
     rebaseAssets(copy, destination.parent_path(), true);
     std::ostringstream stream;
@@ -330,10 +339,18 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     settings.requireCrossSectionCoverage=true;
     const auto &transport = section({"calculation", "transport"});
     settings.transport.cutoffKeV = read(transport, "cutoff_kev", 10.);
-    settings.transport.deviationApproximationOrder = choice(transport, "deviation_approximation_order",
-        DeviationApproximationOrder::quadratic, {{"linear", DeviationApproximationOrder::linear},
-                                                 {"quadratic", DeviationApproximationOrder::quadratic}});
-    settings.transport.cumulantMaxOrder = read(transport, "cumulant_max_order", settings.transport.cumulantMaxOrder);
+    if (transport.contains("cumulant_perturbation_order")) {
+        const auto order = transport["cumulant_perturbation_order"].value<unsigned>();
+        if (!order || *order > std::numeric_limits<unsigned>::max() - 3)
+            throw std::invalid_argument("cumulant_perturbation_order must be a nonnegative integer");
+        settings.transport.cumulantPerturbationOrder = *order;
+    }
+    if (transport.contains("retained_cumulants") &&
+        transport["retained_cumulants"].value_or(std::string{}) != "auto") {
+        settings.transport.retainedCumulants = read(transport, "retained_cumulants", 0u);
+        if (settings.transport.retainedCumulants < 2 || settings.transport.retainedCumulants > 4)
+            throw std::invalid_argument("retained_cumulants must be auto, 2, 3 or 4");
+    }
     settings.transport.microscopicThirdRate = choice(transport, "microscopic_third_rate",
         MicroscopicThirdRate::free_electron, {{"free_electron", MicroscopicThirdRate::free_electron},
                                               {"zero", MicroscopicThirdRate::zero}});
@@ -375,8 +392,8 @@ ibeamsim::CalculationSettings Project::calculation(const ibeamcore::Experiment &
     settings.scattering.dual = read(scattering, "dual", false);
     const auto &response = section({"calculation", "detector_response"});
     settings.detectorResponse.assembly = SpectrumAssembly::grouped;
-    settings.detectorResponse.reconstruction = choice(response, "reconstruction", SpectrumReconstruction::automatic,
-        {{"automatic", SpectrumReconstruction::automatic}, {"gaussian", SpectrumReconstruction::gaussian},
+    settings.detectorResponse.reconstruction = choice(response, "reconstruction", SpectrumReconstruction::gaussian,
+        {{"gaussian", SpectrumReconstruction::gaussian},
          {"two_piece_normal", SpectrumReconstruction::two_piece_normal},
          {"gaussian_mixture", SpectrumReconstruction::gaussian_mixture}});
     settings.detectorResponse.groupWidthFwhmFraction = read(response, "group_width_fwhm_fraction", .4);

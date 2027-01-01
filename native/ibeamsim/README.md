@@ -71,6 +71,9 @@ C++ callers can use the batch overload taking a boolean. With capture enabled,
 present. Its Python `counts` array is a read-only view that retains the result.
 The components include detector response and are on the detector channel grid
 before pileup. They sum to the pre-pileup total within floating-point precision.
+In grouped assembly, each element receives its yield share of the same
+grouped detector response used for the total. Capturing elements leaves the
+total calculation unchanged.
 
 ## Rough and porous layers
 
@@ -324,21 +327,20 @@ grouped assembly to the batched reference.
 
 ### Cumulant-first calculation
 
-Native and project defaults select order 2, quadratic deviation, grouped
-assembly, fast weighting, and pair-sum pileup with a 450 ns
-resolving time. Pair-sum is skipped when both acquisition times are absent.
-Set the cumulant order to 3 or 4 to propagate higher moments.
+Native and project defaults select perturbation order 0, Auto retained cumulants, grouped
+assembly, fast weighting, and pair-sum pileup with a 450 ns resolving time.
+Pair-sum is skipped when both acquisition times are absent.
 
 ```cpp
 ibeamsim::CalculationSettings settings;
-settings.transport.cumulantMaxOrder = 4;
+settings.transport.cumulantPerturbationOrder = 2;
+settings.transport.retainedCumulants = 4;
 settings.detectorResponse.reconstruction = ibeamsim::SpectrumReconstruction::gaussian_mixture;
 // Supply the stopping and straggling providers for the experiment.
 ibeamsim::IBeamEngine simulator(settings);
 ```
 
-- Incoming and outgoing range tables transport the selected orders. The fourth local rate uses the free-electron Bohr model. Its propagation follows the linear cumulant map. Geometry and multiple scattering enter the outgoing energy variance through the existing angular and path-length treatment.
-- Fast weighting keeps the existing nominal or brick-interval cross section for reaction yield and does not condition the incident energy cumulants on that cross section. The weighted smooth reaction path conditions cumulants using a quadratic cross section and a closure that sets unretained cumulants to zero. It applies the local kinematic derivative. At sharp features or truncated support, the fallback integrates a reconstructed incident shape over cross-section knots and evaluates nonlinear reaction kinematics at the quadrature nodes.
+- Perturbation order controls the expansion of energy-dependent stopping and stochastic rates around the deterministic trajectory. Zero uses linear stopping and frozen local rates; one adds stopping curvature and rate gradients. Retained cumulants independently controls spectrum reconstruction and the state passed between material traversals. The standalone operator table requests microscopic rates through the sum of those two settings. iBeamSim assumes zero for unspecified incident auxiliary cumulants and uses its free-electron model for higher microscopic rates when enabled. The expansion uses positive stopping on a cumulative range grid above the cutoff. The local range or step solution is used where a perturbation table or a usable corrected state is unavailable.
 - Yield-weighted depth samples produce one intrinsic cumulant contribution per accepted segment. Grouped mode stores one set of moments per occupied energy, width, and element group, with separate records for ungroupable contributions. Detector variance is added after grouping. Gaussian-mixture reconstruction accepts order three and four. Order three uses a shared-width closure with between-component variance capped at half of the total variance. Order four targets the supplied fourth cumulant. Both fall back to the two-piece normal or Gaussian when the requested moments cannot be matched.
 
 Native cumulant weighting reuses a shared face across smooth and quadrature callers when the local weighting method agrees. A rejected smooth-brick attempt can also reuse the samples it already evaluated when processing the same brick with subdivision. Narrow affine table intervals with valid local kinematics have a dedicated two-node integration path.

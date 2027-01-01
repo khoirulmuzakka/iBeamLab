@@ -56,13 +56,13 @@ struct Run {
 };
 
 Run run(const Workload &work, SpectrumAssembly assembly, double groupWidth, bool elemental, unsigned repeats,
-        unsigned cumulantOrder = 0, SpectrumReconstruction reconstruction = SpectrumReconstruction::automatic,
+        unsigned cumulantOrder = 0, SpectrumReconstruction reconstruction = SpectrumReconstruction::gaussian,
         double reactionSamplingTolerance = 0.) {
     auto settings = work.settings;
     settings.detectorResponse.assembly = assembly;
     settings.detectorResponse.groupWidthKeV = groupWidth;
     if (cumulantOrder)
-        settings.transport.cumulantMaxOrder = cumulantOrder;
+        settings.transport.retainedCumulants = cumulantOrder;
     settings.detectorResponse.reconstruction = reconstruction;
     settings.crossSection.reactionSamplingTolerance = reactionSamplingTolerance;
     IBeamEngine engine(settings, 1);
@@ -92,6 +92,37 @@ double relative_l1(const ibeamcore::Counts &result, const ibeamcore::Counts &ref
         difference += std::abs(a - b);
     }
     return difference / total(reference);
+}
+
+void check_elemental_capture() {
+    auto work = workload(false);
+    auto &acquisition = work.experiment.setup.measurements.front().acquisition;
+    acquisition.realTime = 100.;
+    acquisition.liveTime = 90.;
+    for (bool pileup : {false, true}) {
+        if (pileup)
+            work.settings.pileup.resolvingTimeS = 450e-9;
+        else
+            work.settings.pileup.resolvingTimeS.reset();
+        for (auto assembly : {SpectrumAssembly::batched, SpectrumAssembly::grouped}) {
+            const auto plain = run(work, assembly, 8., false, 1, 4, SpectrumReconstruction::gaussian_mixture);
+            const auto capture = run(work, assembly, 8., true, 1, 4, SpectrumReconstruction::gaussian_mixture);
+            const auto &totalCounts = plain.result.spectra.front().counts;
+            if (totalCounts != capture.result.spectra.front().counts || capture.result.elemental_spectra.size() != 2)
+                throw std::runtime_error("elemental capture changed the total detector spectrum");
+            if (!pileup) {
+                ibeamcore::Counts sum(totalCounts.size());
+                for (const auto &element : capture.result.elemental_spectra) {
+                    if (element.counts.size() != sum.size())
+                        throw std::runtime_error("elemental spectrum did not share the total detector grid");
+                    for (std::size_t channel = 0; channel < sum.size(); ++channel)
+                        sum[channel] += element.counts[channel];
+                }
+                if (relative_l1(sum, totalCounts) > 1e-12)
+                    throw std::runtime_error("elemental spectra did not sum to the pre-pileup total");
+            }
+        }
+    }
 }
 
 void compare(const Workload &work, bool checkOnly, bool elemental) {
@@ -181,7 +212,7 @@ void compare_cumulant_pipeline(const Workload &work, bool checkOnly) {
     const unsigned repeats = checkOnly ? 1 : 7;
     const auto reference = run(work, SpectrumAssembly::batched, 0., false, repeats, 4);
     for (unsigned order : {2u, 3u, 4u}) {
-        const auto shape = order == 4 ? SpectrumReconstruction::gaussian_mixture : SpectrumReconstruction::automatic;
+        const auto shape = order == 4 ? SpectrumReconstruction::gaussian_mixture : SpectrumReconstruction::gaussian;
         const auto result = run(work, SpectrumAssembly::grouped, 0., false, repeats, order, shape);
         const auto &counts = result.result.spectra.front().counts;
         const double difference = relative_l1(counts, reference.result.spectra.front().counts);
@@ -340,6 +371,7 @@ int main(int argc, char **argv) {
             }
         }
         if (checkOnly) {
+            check_elemental_capture();
             check_cumulant_algebra();
             check_reaction_kernels();
             check_adaptive_sampling();

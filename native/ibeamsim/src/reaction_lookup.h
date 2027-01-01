@@ -119,6 +119,50 @@ inline std::vector<SmoothRegion> compile_smooth_regions(const DifferentialCrossS
     return regions;
 }
 
+// Coalesce neighboring linear ordinates once per lookup schedule. Checking
+// both endpoints of every original segment bounds the relative interpolation
+// error throughout the segment, including for a Rutherford ratio.
+inline void compact_weighting_schedule(std::vector<ReactionSegment> &segments,
+                                       std::span<const double> boundaries) {
+    constexpr double relativeTolerance = 1e-4;
+    constexpr std::size_t maxRun = 32;
+    std::size_t out = 0;
+    for (std::size_t first = 0; first < segments.size();) {
+        const auto start = segments[first];
+        auto merged = start;
+        std::size_t next = first + 1;
+        if (start.rule == SegmentRule::rutherford_ratio || start.rule == SegmentRule::affine) {
+            for (; next < segments.size() && next - first < maxRun; ++next) {
+                const auto &last = segments[next];
+                if (last.rule != start.rule || !std::isfinite(last.upper) ||
+                    std::binary_search(boundaries.begin(), boundaries.end(), last.lower))
+                    break;
+                const double endValue = last.valueAtLower + last.slope * (last.upper - last.lower);
+                const double slope = (endValue - start.valueAtLower) / (last.upper - start.lower);
+                const auto matches = [&](double energy, double value) {
+                    if (!(value > 0.))
+                        return false;
+                    const double candidate = start.valueAtLower + slope * (energy - start.lower);
+                    return std::abs(candidate - value) <= relativeTolerance * value;
+                };
+                bool valid = true;
+                for (std::size_t i = first; valid && i <= next; ++i) {
+                    const auto &part = segments[i];
+                    valid = matches(part.lower, part.valueAtLower) &&
+                        matches(part.upper, part.valueAtLower + part.slope * (part.upper - part.lower));
+                }
+                if (!valid)
+                    break;
+                merged.upper = last.upper;
+                merged.slope = slope;
+            }
+        }
+        segments[out++] = merged;
+        first = next;
+    }
+    segments.resize(out);
+}
+
 // Each worker owns its cache. A cell is built only when a fit visits it.
 class ScheduleCache {
     struct PreparedSchedule {
@@ -177,8 +221,11 @@ private:
             append_kinematic_thresholds(query.channel, query.detected, query.labCosine, result->knots);
             std::sort(result->knots.begin(), result->knots.end());
             result->knots.erase(std::unique(result->knots.begin(), result->knots.end()), result->knots.end());
-            if (compile)
+            if (compile) {
                 result->segments = compile_schedule(provider, query, branch, result->knots);
+                if (smooth)
+                    compact_weighting_schedule(result->segments, result->boundaries);
+            }
             if (smooth)
                 result->regions = compile_smooth_regions(provider, query, branch, result->knots, result->boundaries);
             return result;

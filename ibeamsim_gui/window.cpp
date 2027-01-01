@@ -22,6 +22,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QSpinBox>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
@@ -967,10 +968,24 @@ QWidget *Window::buildSettings(bool calculation) {
         layout->addWidget(buildCatalog());
         auto *transport=group("Transport","transport");
         field(transport,"Cutoff (keV)",{"calculation","transport"},"cutoff_kev","10");
-        field(transport,"Deviation approximation",{"calculation","transport"},"deviation_approximation_order",
-              "quadratic",{"linear","quadratic"});
-        auto *order = qobject_cast<QComboBox *>(field(transport,"Cumulant order",{"calculation","transport"},
-            "cumulant_max_order","2",{"2","3","4"},true,true));
+        auto &transportData = project_.section({"calculation","transport"});
+        auto *order = new QSpinBox;
+        order->setRange(0, std::numeric_limits<int>::max());
+        order->setValue(static_cast<int>(std::min(
+            transportData["cumulant_perturbation_order"].value_or(ibeamsim::TransportSettings::defaultCumulantPerturbationOrder),
+            static_cast<unsigned>(std::numeric_limits<int>::max()))));
+        order->setObjectName("cumulantPerturbationOrder");
+        order->setToolTip("Order of the expansion in the energy dependence of stopping and microscopic rates.");
+        order->setKeyboardTracking(false);
+        transport->addRow("Cumulant perturbation order",order);
+        auto *retained = new QComboBox;
+        retained->addItem("Auto",0);
+        for (int count : {2,3,4})
+            retained->addItem(QString::number(count),count);
+        retained->setCurrentIndex(std::max(0,retained->findData(transportData["retained_cumulants"].value_or(0))));
+        retained->setObjectName("retainedCumulants");
+        retained->setToolTip("Auto follows detector reconstruction: 2 for Gaussian, 3 for two-piece normal, 4 for Gaussian mixture.");
+        transport->addRow("Retained cumulants",retained);
         field(transport,"Microscopic third-cumulant rate",{"calculation","transport"},"microscopic_third_rate",
               "free_electron",{"free_electron","zero"});
         field(transport,"Detected product",{"calculation"},"detected_product","scattered_projectile",{"scattered_projectile","target_recoil"});
@@ -1099,20 +1114,32 @@ QWidget *Window::buildSettings(bool calculation) {
         field(scattering,"Small-angle model",{"calculation","scattering"},"multiple_scattering_small_angle_model","None",{"None","Amsel","Szilagyi"});
         auto *response=group("Detector response and pileup","response");
         auto *reconstruction = qobject_cast<QComboBox *>(field(response,"Reconstruction",
-            {"calculation","detector_response"},"reconstruction","automatic",
-            {"automatic","gaussian","two_piece_normal","gaussian_mixture"}));
-        const auto updateReconstruction = [=](const QString &value) {
+            {"calculation","detector_response"},"reconstruction","gaussian",
+            {"gaussian","two_piece_normal","gaussian_mixture"}));
+        const auto updateReconstruction = [=](bool gaussianOnly) {
             const auto mixture = reconstruction->findText("gaussian_mixture");
-            if (value == "2" && mixture >= 0) {
+            if (gaussianOnly && mixture >= 0) {
                 if (reconstruction->currentIndex() == mixture)
-                    reconstruction->setCurrentText("automatic");
+                    reconstruction->setCurrentText("gaussian");
                 reconstruction->removeItem(mixture);
-            } else if (value != "2" && mixture < 0) {
+            } else if (!gaussianOnly && mixture < 0) {
                 reconstruction->addItem("gaussian_mixture");
             }
         };
-        connect(order,&QComboBox::currentTextChanged,page,updateReconstruction);
-        updateReconstruction(order->currentText());
+        connect(order,&QSpinBox::valueChanged,this,[this,&transportData](int selected) {
+            transportData.insert_or_assign("cumulant_perturbation_order",selected);
+            changed();
+        });
+        connect(retained,&QComboBox::currentIndexChanged,this,[this,&transportData,retained,updateReconstruction](int) {
+            const int count = retained->currentData().toInt();
+            if (count)
+                transportData.insert_or_assign("retained_cumulants",count);
+            else
+                transportData.insert_or_assign("retained_cumulants","auto");
+            updateReconstruction(count == 2);
+            changed();
+        });
+        updateReconstruction(retained->currentData().toInt() == 2);
         field(response,"Group width / detector FWHM",{"calculation","detector_response"},
               "group_width_fwhm_fraction","0.4");
         auto *pileup=qobject_cast<QComboBox *>(field(response,"Pileup",{"calculation","pileup"},"model","pair_sum",
@@ -1541,6 +1568,7 @@ QWidget *Window::buildPlot() {
     options->addWidget(axis);
     auto *exportButton = button(options,"Export CSV…");
     elements_ = new QCheckBox("Elemental spectra");
+    elements_->setToolTip("Show pre-pileup element contributions. The Simulated curve includes the configured pileup.");
     options->addWidget(elements_);
     elementEdges_=new QCheckBox("Elemental Edge");
     elementEdges_->setToolTip("Nominal surface energies. Right-click the plot to show isotope edge labels.");
@@ -3077,7 +3105,15 @@ bool Window::smokeTest() {
     settings_->setCurrentIndex(1);
     auto *page=qobject_cast<QScrollArea *>(settings_->currentWidget());
     auto *combo=page ? page->findChild<QComboBox *>("crossSectionWeighting") : nullptr;
-    if (!combo)
+    auto *order=page ? page->findChild<QSpinBox *>("cumulantPerturbationOrder") : nullptr;
+    auto *retained=page ? page->findChild<QComboBox *>("retainedCumulants") : nullptr;
+    if (!combo || !order || order->value()!=0 || !retained || retained->currentData().toInt()!=0)
+        return false;
+    auto &transport=project_.section({"calculation","transport"});
+    order->setValue(3);
+    retained->setCurrentIndex(retained->findData(4));
+    if (transport["cumulant_perturbation_order"].value_or(0u)!=3u ||
+        transport["retained_cumulants"].value_or(0u)!=4u)
         return false;
     const int selection=combo->currentIndex();
     auto *bar=page->verticalScrollBar();
@@ -3154,6 +3190,8 @@ bool Window::smokeTest() {
     const auto experiment=project_.experiment();
     experiment.validate();
     ibeamsim::IBeamEngine engine(project_.calculation(experiment));
+    if (engine.provenance().find(";cumulant-perturbation-order=3;")==std::string::npos)
+        return false;
     auto result=engine.simulate_batch(std::span(&experiment,1),true).front();
     if (result.failure || result.spectra.empty() || result.spectra.front().counts.empty())
         return false;
@@ -3231,7 +3269,12 @@ bool Window::smokeTest() {
     const auto path=localPath(directory.filePath("roundtrip.isim"));
     copy.save(path);
     auto reopened=Project::open(path);
-    if (reopened.spectra().at("Simulated") != curves_.at("Simulated") || result.elemental_spectra.empty())
+    const auto &reopenedTransport=reopened.section({"calculation","transport"});
+    if (reopenedTransport["retained_cumulants"].value_or(0u)!=4u ||
+        reopened.calculation(reopened.experiment()).transport.retainedCumulants!=4 ||
+        reopenedTransport["cumulant_perturbation_order"].value_or(0u)!=3u ||
+        reopened.calculation(reopened.experiment()).transport.cumulantPerturbationOrder!=3 ||
+        reopened.spectra().at("Simulated") != curves_.at("Simulated") || result.elemental_spectra.empty())
         return false;
     const auto database=localPath(directory.path());
     const auto file=database / "test-cu63.r33";

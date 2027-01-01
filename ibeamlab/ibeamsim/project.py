@@ -64,8 +64,16 @@ def _boolean(value, path):
 
 
 def _cumulant_order(value, path):
+    if value == "auto":
+        return value
     if type(value) is not int or value not in (2, 3, 4):
-        raise ValueError(f"{path} must be 2, 3, or 4")
+        raise ValueError(f"{path} must be auto, 2, 3, or 4")
+    return value
+
+
+def _perturbation_order(value, path):
+    if type(value) is not int or not 0 <= value <= 0xFFFFFFFF - 3:
+        raise ValueError(f"{path} must be a nonnegative perturbation order")
     return value
 
 
@@ -128,8 +136,8 @@ _STEP = _section({
     "adaptive_max_energy_loss_kev": _positive, "fixed_energy_loss_kev": _positive,
 })
 _TRANSPORT = _section({"cutoff_kev": _number, "incident": _STEP, "outgoing": _STEP,
-                       "deviation_approximation_order": _choices("linear", "quadratic"),
-                       "cumulant_max_order": _cumulant_order,
+                       "cumulant_perturbation_order": _perturbation_order,
+                       "retained_cumulants": _cumulant_order,
                        "microscopic_third_rate": _choices("free_electron", "zero")})
 
 
@@ -432,11 +440,12 @@ _DOCUMENT = _section({
 def _apply_transport(n, transport, settings):
     if "cutoff_kev" in transport:
         settings.transport.cutoffKeV = _number(transport["cutoff_kev"], "transport.cutoff_kev")
-    if "deviation_approximation_order" in transport:
-        settings.transport.deviationApproximationOrder = getattr(
-            n.DeviationApproximationOrder, transport["deviation_approximation_order"])
-    if "cumulant_max_order" in transport:
-        settings.transport.cumulantMaxOrder = _cumulant_order(transport["cumulant_max_order"], "transport.cumulant_max_order")
+    if "cumulant_perturbation_order" in transport:
+        settings.transport.cumulantPerturbationOrder = _perturbation_order(
+            transport["cumulant_perturbation_order"], "transport.cumulant_perturbation_order")
+    if "retained_cumulants" in transport:
+        retained = _cumulant_order(transport["retained_cumulants"], "transport.retained_cumulants")
+        settings.transport.retainedCumulants = 0 if retained == "auto" else retained
     if "microscopic_third_rate" in transport:
         settings.transport.microscopicThirdRate = getattr(n.MicroscopicThirdRate, transport["microscopic_third_rate"])
     for direction in ("incident", "outgoing"):
@@ -763,7 +772,10 @@ def _build_project(path, document, batch_workers):
     response = calculation.get("detector_response", {})
     settings.detectorResponse.evaluation = getattr(n.GaussianEvaluation, response.get("evaluation", "lookup"))
     settings.detectorResponse.assembly = getattr(n.SpectrumAssembly, response.get("assembly", "grouped"))
-    settings.detectorResponse.reconstruction = getattr(n.SpectrumReconstruction, response.get("reconstruction", "automatic"))
+    reconstruction = response.get("reconstruction", "gaussian")
+    settings.detectorResponse.reconstruction = getattr(
+        n.SpectrumReconstruction, "gaussian" if reconstruction == "automatic" else reconstruction
+    )
     settings.detectorResponse.groupWidthKeV = response.get("group_width_kev", 0.0)
     settings.detectorResponse.groupWidthClassesPerOctave = response.get("group_width_classes_per_octave", 1)
     settings.detectorResponse.groupWidthFwhmFraction = response.get("group_width_fwhm_fraction", 0.4)
@@ -898,10 +910,10 @@ def dump_project(project, path):
                 section[key] = str(asset)
     transport = {
         "cutoff_kev": settings.transport.cutoffKeV,
-        "deviation_approximation_order": settings.transport.deviationApproximationOrder.name,
-        "cumulant_max_order": settings.transport.cumulantMaxOrder,
         "microscopic_third_rate": settings.transport.microscopicThirdRate.name,
     }
+    transport["cumulant_perturbation_order"] = settings.transport.cumulantPerturbationOrder
+    transport["retained_cumulants"] = settings.transport.retainedCumulants or "auto"
     for direction in ("incident", "outgoing"):
         steps = getattr(settings.transport, direction)
         transport[direction] = {

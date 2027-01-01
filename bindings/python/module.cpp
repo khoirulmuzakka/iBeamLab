@@ -826,14 +826,10 @@ reuse_target_topology : bool, default=True
         .value("none", ibeamsim::NuclearStoppingModel::none)
         .value("tabulated", ibeamsim::NuclearStoppingModel::tabulated)
         .value("universal", ibeamsim::NuclearStoppingModel::universal);
-    py::enum_<ibeamsim::DeviationApproximationOrder>(m, "DeviationApproximationOrder")
-        .value("linear", ibeamsim::DeviationApproximationOrder::linear)
-        .value("quadratic", ibeamsim::DeviationApproximationOrder::quadratic);
     py::enum_<ibeamsim::MicroscopicThirdRate>(m, "MicroscopicThirdRate")
         .value("free_electron", ibeamsim::MicroscopicThirdRate::free_electron)
         .value("zero", ibeamsim::MicroscopicThirdRate::zero);
     py::enum_<ibeamsim::SpectrumReconstruction>(m, "SpectrumReconstruction")
-        .value("automatic", ibeamsim::SpectrumReconstruction::automatic)
         .value("gaussian", ibeamsim::SpectrumReconstruction::gaussian)
         .value("two_piece_normal", ibeamsim::SpectrumReconstruction::two_piece_normal)
         .value("gaussian_mixture", ibeamsim::SpectrumReconstruction::gaussian_mixture);
@@ -862,8 +858,8 @@ reuse_target_topology : bool, default=True
         FIELD(ibeamsim::TransportSettings, cutoffKeV)
         FIELD(ibeamsim::TransportSettings, incident)
         FIELD(ibeamsim::TransportSettings, outgoing)
-        FIELD(ibeamsim::TransportSettings, deviationApproximationOrder)
-        FIELD(ibeamsim::TransportSettings, cumulantMaxOrder)
+        FIELD(ibeamsim::TransportSettings, cumulantPerturbationOrder)
+        FIELD(ibeamsim::TransportSettings, retainedCumulants)
         FIELD(ibeamsim::TransportSettings, microscopicThirdRate);
     py::class_<ibeamsim::StoppingSettings>(m, "StoppingSettings")
         .def(py::init<>())
@@ -937,6 +933,7 @@ reuse_target_topology : bool, default=True
                 settings.crossSection = std::move(provider);
             });
     py::class_<ibeamsim::CalculationSettings>(m, "CalculationSettings")
+        .def("spectrum_cumulant_order", &ibeamsim::CalculationSettings::spectrum_cumulant_order)
         .def(py::init<>())
         FIELD(ibeamsim::CalculationSettings, measurements)
         FIELD(ibeamsim::CalculationSettings, channels)

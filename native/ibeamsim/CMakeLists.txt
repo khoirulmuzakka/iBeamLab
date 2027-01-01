@@ -73,7 +73,7 @@ endif()
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND BUILD_TESTING)
     add_executable(ibeamsim_tests tests/ibeamsim.cpp)
-    target_link_libraries(ibeamsim_tests PRIVATE ibeamsim::engine)
+    target_link_libraries(ibeamsim_tests PRIVATE ibeamsim::engine ibeamtransport::transport)
     add_test(NAME ibeamsim COMMAND ibeamsim_tests)
 endif()
 

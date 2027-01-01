@@ -192,14 +192,13 @@ CumulantTable::CumulantTable(EnergyGrid grid, const MomentRates &rates, Cumulant
         corrections_ = build_weak_noise_integrals(grid.spacing, range_.stoppingPowers, varianceRates, integrals_[0]);
 }
 
-template <bool withThird>
-void fill_weak_noise_integrals(WeakNoiseIntegrals &result, double h, std::span<const double> power,
+static void fill_weak_noise_integrals(WeakNoiseIntegrals &result, double h, std::span<const double> power,
     std::span<const double> varianceRates, std::span<const double> j2) {
     for (auto &integral : result)
         integral.clear();
     if (power.size() < 4)
         return;
-    constexpr std::size_t terms = withThird ? 5 : 2;
+    constexpr std::size_t terms = 5;
     for (std::size_t k = 0; k < terms; ++k)
         result[k].reserve(power.size());
     const auto last = power.size() - 1;
@@ -208,25 +207,19 @@ void fill_weak_noise_integrals(WeakNoiseIntegrals &result, double h, std::span<c
         double curvature, gradient = 0.;
         if (i == 0) {
             curvature = (2. * power[0] - 5. * power[1] + 4. * power[2] - power[3]) / h / h;
-            if constexpr (withThird)
-                gradient = (-3. * varianceRates[0] + 4. * varianceRates[1] - varianceRates[2]) / (2. * h);
+            gradient = (-3. * varianceRates[0] + 4. * varianceRates[1] - varianceRates[2]) / (2. * h);
         } else if (i == last) {
             curvature = (2. * power[i] - 5. * power[i - 1] + 4. * power[i - 2] - power[i - 3]) / h / h;
-            if constexpr (withThird)
-                gradient = (3. * varianceRates[i] - 4. * varianceRates[i - 1] + varianceRates[i - 2]) / (2. * h);
+            gradient = (3. * varianceRates[i] - 4. * varianceRates[i - 1] + varianceRates[i - 2]) / (2. * h);
         } else {
             curvature = ((power[i + 1] - power[i]) - (power[i] - power[i - 1])) / h / h;
-            if constexpr (withThird)
-                gradient = (varianceRates[i + 1] - varianceRates[i - 1]) / (2. * h);
+            gradient = (varianceRates[i + 1] - varianceRates[i - 1]) / (2. * h);
         }
         // For the leading variance, V/S^2 = a - J2(E), with a fixed
         // by the segment input. Integrate the coefficients of that polynomial.
         const double j = j2[i];
-        std::array<double, terms> values{curvature, curvature * j};
-        if constexpr (withThird) {
-            const double g = gradient / power[i] / power[i];
-            values = {curvature, curvature * j, curvature * j * j, g, g * j};
-        }
+        const double g = gradient / power[i] / power[i];
+        const std::array values{curvature, curvature * j, curvature * j * j, g, g * j};
         for (std::size_t k = 0; k < values.size(); ++k) {
             auto &integral = result[k];
             const double next = i ? integral.back() + .5 * h * (prior[k] + values[k]) : 0.;
@@ -238,18 +231,10 @@ void fill_weak_noise_integrals(WeakNoiseIntegrals &result, double h, std::span<c
     }
 }
 
-void build_weak_noise_integrals(WeakNoiseIntegrals &output, double h, std::span<const double> power,
-    std::span<const double> varianceRates, std::span<const double> j2, bool withThird) {
-    if (withThird)
-        fill_weak_noise_integrals<true>(output, h, power, varianceRates, j2);
-    else
-        fill_weak_noise_integrals<false>(output, h, power, varianceRates, j2);
-}
-
 WeakNoiseIntegrals build_weak_noise_integrals(double h, std::span<const double> power,
     std::span<const double> varianceRates, std::span<const double> j2) {
     WeakNoiseIntegrals result;
-    fill_weak_noise_integrals<true>(result, h, power, varianceRates, j2);
+    fill_weak_noise_integrals(result, h, power, varianceRates, j2);
     return result;
 }
 

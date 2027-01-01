@@ -204,10 +204,17 @@ void test_asymmetric_straggling() {
             std::abs(surface.front().energyKeV - mean) < 1e-8,
             "surface edge uses the selected isotope, geometry and detector foil stopping");
     ibeamcore::simulation::Result gaussian, asymmetric;
-    settings.transport.cumulantMaxOrder = 2;
+    settings.transport.cumulantPerturbationOrder = 0;
     Simulator(settings).simulate(experiment, gaussian);
-    settings.transport.cumulantMaxOrder = 3;
+    settings.detectorResponse.reconstruction = sim::SpectrumReconstruction::two_piece_normal;
+    require(settings.spectrum_cumulant_order() == 3, "Auto retains skewness at perturbation order zero");
     Simulator(settings).simulate(experiment, asymmetric);
+    settings.transport.retainedCumulants = 3;
+    ibeamcore::simulation::Result explicitRetained;
+    Simulator(settings).simulate(experiment, explicitRetained);
+    require(!explicitRetained.failure && !asymmetric.failure &&
+            explicitRetained.spectra.at(0).counts == asymmetric.spectra.at(0).counts,
+            "automatic and explicit retained cumulants produce identical spectra");
     require(!gaussian.failure && !asymmetric.failure, "Gaussian and asymmetric foil transport complete");
     const auto &symmetricCounts = gaussian.spectra.at(0).counts;
     const auto &skewedCounts = asymmetric.spectra.at(0).counts;
@@ -222,6 +229,11 @@ void test_asymmetric_straggling() {
             std::abs(centroid(skewedCounts, measurement.detector) - mean) < .02 &&
             std::abs(third(symmetricCounts)) < .01 && third(skewedCounts) < -10.,
             "asymmetric foil transport conserves yield and mean and generates the low-energy tail");
+    settings.transport.cumulantPerturbationOrder = 4;
+    ibeamcore::simulation::Result higherOrder;
+    Simulator(settings).simulate(experiment, higherOrder);
+    require(!higherOrder.failure && total(higherOrder.spectra.at(0).counts) > 0.,
+            "higher perturbation orders run through the foil and detector path");
 }
 
 void test_geometrical_straggling() {
@@ -709,12 +721,13 @@ void tests() {
     measurement.acquisition.realTime = 100;
     measurement.acquisition.liveTime = 90;
     const sim::CalculationSettings cumulantDefaults;
-    require(cumulantDefaults.transport.cumulantMaxOrder == 2 &&
+    require(cumulantDefaults.transport.retainedCumulants == 0 &&
+            cumulantDefaults.spectrum_cumulant_order() == 2 &&
+            cumulantDefaults.transport.cumulantPerturbationOrder == 0 &&
             cumulantDefaults.crossSection.weighting == sim::CrossSectionWeighting::fast &&
-            cumulantDefaults.transport.deviationApproximationOrder == sim::DeviationApproximationOrder::quadratic &&
             cumulantDefaults.detectorResponse.assembly == sim::SpectrumAssembly::grouped &&
             cumulantDefaults.pileup.resolvingTimeS == 4.5e-7,
-            "native cumulant defaults select quadratic propagation, grouped assembly, and pair-sum pileup");
+            "native defaults select zeroth-order perturbation, grouped assembly, and pair-sum pileup");
     auto nativeProfile = cumulantDefaults;
     nativeProfile.channels = settings.channels;
     Simulator nativeCumulant(nativeProfile);
@@ -927,7 +940,7 @@ void tests() {
     curvedSettings.stopping.electronic =
         std::make_shared<sim::ElementalStoppingPower>(std::move(curvedTables), "curved stopping fixture");
     auto localSettings = curvedSettings;
-    localSettings.transport.deviationApproximationOrder = sim::DeviationApproximationOrder::linear;
+    curvedSettings.transport.cumulantPerturbationOrder = 2;
     Simulator corrected(curvedSettings), local(localSettings);
     ibeamcore::simulation::Result correctedResult, localResult, repeatedCorrection;
     corrected.simulate(experiment, correctedResult);
@@ -936,7 +949,7 @@ void tests() {
     const auto &detector = experiment.setup.measurements.front().detector;
     require(centroid(correctedResult.spectra[0].counts, detector) < centroid(localResult.spectra[0].counts, detector) &&
             correctedResult.spectra[0].counts == repeatedCorrection.spectra[0].counts,
-            "default quadratic correction shifts the Gaussian spectrum and invalidates the range cache");
+            "quadratic correction shifts the Gaussian spectrum and invalidates the range cache");
     auto directStragglingSettings = stragglingSettings;
     directStragglingSettings.transport.outgoing.mode = sim::StepMode::fixed;
     Simulator directStraggling(directStragglingSettings, 4);

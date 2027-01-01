@@ -6,6 +6,7 @@
 #include <ibeamcore/simulation/simulator.h>
 #include <ibeamsim/stopping_power.h>
 #include <ibeamsim/straggling.h>
+#include <algorithm>
 #include <memory>
 
 namespace ibeamsim {
@@ -17,11 +18,10 @@ enum class CalibrationConvention {
 
 
 enum class StepMode { adaptive, fixed };
-enum class DeviationApproximationOrder { linear = 1, quadratic = 2 };
 enum class NuclearStoppingModel { none, tabulated, universal };
 enum class GaussianEvaluation { lookup, analytic };
 enum class SpectrumAssembly { batched, grouped };
-enum class SpectrumReconstruction { automatic, gaussian, two_piece_normal, gaussian_mixture };
+enum class SpectrumReconstruction { gaussian = 1, two_piece_normal, gaussian_mixture };
 enum class MicroscopicThirdRate { free_electron, zero };
 
 struct StepSettings {
@@ -35,16 +35,13 @@ struct StepSettings {
 };
 
 struct TransportSettings {
+    static constexpr unsigned defaultCumulantPerturbationOrder = 0;
     double cutoffKeV = 10; ///< Minimum energy for incident and outgoing transport.
     StepSettings incident; ///< Selects the collision brick widths.
     StepSettings outgoing{StepMode::adaptive, 32, 2}; ///< Selects ejectile transport through the sample and foil.
-    DeviationApproximationOrder deviationApproximationOrder = DeviationApproximationOrder::quadratic;
-    unsigned cumulantMaxOrder = 2;
+    unsigned cumulantPerturbationOrder = defaultCumulantPerturbationOrder;
+    unsigned retainedCumulants = 0; ///< Zero selects the count from the detector reconstruction.
     MicroscopicThirdRate microscopicThirdRate = MicroscopicThirdRate::free_electron;
-
-    bool uses_quadratic_deviation() const {
-        return deviationApproximationOrder == DeviationApproximationOrder::quadratic;
-    }
 };
 
 struct StoppingSettings {
@@ -69,7 +66,7 @@ struct ScatteringSettings {
 struct DetectorResponseSettings {
     GaussianEvaluation evaluation = GaussianEvaluation::lookup;
     SpectrumAssembly assembly = SpectrumAssembly::grouped;
-    SpectrumReconstruction reconstruction = SpectrumReconstruction::automatic;
+    SpectrumReconstruction reconstruction = SpectrumReconstruction::gaussian;
     double groupWidthKeV = 0.; ///< Absolute override. Zero uses the detector FWHM.
     double groupWidthFwhmFraction = .4; ///< Group width as a fraction of the detector FWHM.
     unsigned groupWidthClassesPerOctave = 1; ///< Split each factor-of-two width band into 1 to 3 classes.
@@ -132,6 +129,16 @@ struct CalculationSettings {
     CrossSectionSettings crossSection;
     std::size_t channels = 0; ///< Zero sizes to the simulated range.
     bool requireCrossSectionCoverage = false; ///< Reject active isotopes lacking a usable reaction when elastic is disabled.
+
+    unsigned spectrum_cumulant_order() const {
+        if (transport.retainedCumulants)
+            return transport.retainedCumulants;
+        switch (detectorResponse.reconstruction) {
+        case SpectrumReconstruction::two_piece_normal: return 3;
+        case SpectrumReconstruction::gaussian_mixture: return 4;
+        default: return 2;
+        }
+    }
 
 };
 

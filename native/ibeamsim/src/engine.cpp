@@ -126,7 +126,6 @@ struct TargetIsotope {
     std::array<double, 2> angularDerivativePerKeV{};
     std::array<double, 2> acceptanceDerivativePerKeV{};
     ibeamcore::Counts *elementCounts = nullptr;
-    std::size_t destinationIndex = 0;
     mutable std::array<SharedFace, 2> rearFaces{};
     mutable CrossSectionCursor crossSectionCursor{};
     std::vector<double> weightingKnots{};
@@ -203,8 +202,12 @@ struct DetectorContribution {
     double mean, variance, yield, third, fourth = 0.;
 };
 
+struct DetectorElementShare {
+    ibeamcore::Counts *destination;
+    double yield;
+};
+
 struct DetectorGroupKey {
-    std::size_t destination;
     double energyBin;
     int widthClass;
     bool operator==(const DetectorGroupKey &) const = default;
@@ -213,7 +216,6 @@ struct DetectorGroupKey {
 struct DetectorGroupHash {
     std::size_t operator()(const DetectorGroupKey &key) const {
         return std::hash<double>{}(key.energyBin) ^
-               (std::hash<std::size_t>{}(key.destination) << 1) ^
                (std::hash<int>{}(key.widthClass) << 2);
     }
 };
@@ -238,7 +240,7 @@ class DetectorGroupIndex {
     std::size_t sparseSize_ = 0;
     // Use direct indexing for the common energy and width range. Keep
     // storage bounded per worker and use the sparse index outside it.
-    static constexpr std::size_t energyBins = 1024, widthClasses = 12, destinations = 8;
+    static constexpr std::size_t energyBins = 1024, widthClasses = 12;
     static constexpr auto slabSize = energyBins * widthClasses;
     std::vector<std::uint32_t> dense_;
     std::vector<std::size_t> occupied_;
@@ -263,13 +265,13 @@ public:
     }
 
     std::size_t find_or_add(const DetectorGroupKey &key, std::size_t next) {
-        if (key.destination < destinations && key.widthClass >= 0 &&
+        if (key.widthClass >= 0 &&
             key.widthClass < widthClasses && key.energyBin >= 0. && key.energyBin < energyBins &&
             next < std::numeric_limits<std::uint32_t>::max()) {
-            const auto i = key.destination * slabSize + key.widthClass * energyBins +
+            const auto i = key.widthClass * energyBins +
                            static_cast<std::size_t>(key.energyBin);
             if (i >= dense_.size())
-                dense_.resize((key.destination + 1) * slabSize);
+                dense_.resize(slabSize);
             if (auto &index = dense_[i]; index == 0) {
                 occupied_.push_back(i);
                 index = static_cast<std::uint32_t>(next + 1);
@@ -297,6 +299,7 @@ public:
 struct Workspace {
     std::vector<DetectorContribution> detectorBatch;
     DetectorGroupIndex detectorGroupIndex;
+    std::vector<std::vector<DetectorElementShare>> detectorElementShares;
     std::vector<DetectorGroup<2>> detectorGroups2;
     std::vector<DetectorGroup<3>> detectorGroups3;
     std::vector<DetectorGroup<4>> detectorGroups4;
@@ -313,7 +316,8 @@ struct Workspace {
     ProductRanges *recentProductRanges = nullptr;
     std::weak_ptr<const StoppingPowerProvider> rangeProvider;
     std::weak_ptr<const StragglingCorrections> rangeCorrections;
-    bool rangeQuadratic = false, rangeHasThird = false, rangeHasFourth = false;
+    bool rangeHasThird = false, rangeHasFourth = false;
+    std::optional<unsigned> rangePerturbationOrder;
     double rangeCutoff = 0, rangeStep = 0;
     bool rangeNuclear = false;
     bool rangeHasVariance = false, rangeHasSkew = false;
@@ -350,8 +354,7 @@ TransportTable *material_table(Workspace &work, Ion ion, const ibeamcore::Layer 
         table.varianceIntegral.clear();
         table.thirdIntegral.clear();
         table.fourthIntegral.clear();
-        for (auto &integral : table.weakNoise)
-            integral.clear();
+        table.perturbation.reset();
         return &table;
     }
     tables.push_front({ion, {material.species, material.porosityFraction, material.poreDiameter}, {}});
@@ -639,7 +642,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
         configuration != settings.measurements.end() && configuration->crossSection
             ? configuration->crossSection : settings.crossSection.provider;
     const DifferentialCrossSection &crossSection = crossSectionOwner ? *crossSectionOwner : defaultCrossSection;
-    const bool asymmetric = settings.transport.cumulantMaxOrder >= 3;
+    const bool asymmetric = settings.spectrum_cumulant_order() >= 3;
     const bool electronicSkew = has_electronic_skew(settings);
     const bool lookupWeighting = settings.crossSection.weighting == CrossSectionWeighting::gaussian_lookup;
     const bool accurateWeighting = settings.crossSection.weighting != CrossSectionWeighting::fast;
@@ -701,6 +704,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     auto elements = std::span(result.elemental_spectra).subspan(firstElement);
     work.detectorBatch.clear();
     work.detectorGroupIndex.clear();
+    work.detectorElementShares.clear();
     work.detectorGroups2.clear();
     work.detectorGroups3.clear();
     work.detectorGroups4.clear();
@@ -729,16 +733,22 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                                           settings.transport.outgoing.energy_loss_kev()});
     std::size_t rangeSteps = 0;
     if (reuseRanges) {
+        const auto perturbationOrder = straggle
+            ? std::optional{settings.transport.cumulantPerturbationOrder} : std::nullopt;
         const double gridSteps = std::ceil((energy - settings.transport.cutoffKeV) / rangeSpacing);
         if (gridSteps >= 1 && gridSteps <= 65536)
             rangeSteps = static_cast<std::size_t>(gridSteps);
+        if (rangeSteps && perturbationOrder && *perturbationOrder >= 65536)
+            throw std::invalid_argument("cumulant perturbation order exceeds the available transport grid");
+        if (rangeSteps && perturbationOrder)
+            rangeSteps = std::max(rangeSteps, static_cast<std::size_t>(*perturbationOrder) + 1);
         const auto sameOwner = [](const auto &a, const auto &b) {
             return !a.owner_before(b) && !b.owner_before(a);
         };
         const bool sameProvider = sameOwner(work.rangeProvider, settings.stopping.electronic);
         const bool sameCorrections = sameOwner(work.rangeCorrections, settings.straggling.corrections);
         const bool samePhysics = sameProvider &&
-            work.rangeQuadratic == settings.transport.uses_quadratic_deviation() &&
+            work.rangePerturbationOrder == perturbationOrder &&
             work.rangeHasThird == asymmetric &&
             work.rangeHasFourth == carries_fourth(settings) &&
             work.rangeCutoff == settings.transport.cutoffKeV &&
@@ -765,7 +775,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
         work.incidentTables.resize(layers.size());
         if (!sameProvider)
             work.rangeProvider = settings.stopping.electronic;
-        work.rangeQuadratic = settings.transport.uses_quadratic_deviation();
+        work.rangePerturbationOrder = perturbationOrder;
         work.rangeHasThird = asymmetric;
         work.rangeHasFourth = carries_fourth(settings);
         work.rangeCutoff = settings.transport.cutoffKeV;
@@ -846,12 +856,10 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
             if (species.concentration == 0)
                 continue;
             ibeamcore::Counts *elementCounts = nullptr;
-            std::size_t destinationIndex = 0;
             if (saveElemental) {
                 const auto element = std::find_if(elements.begin(), elements.end(),
                     [&](const auto &item) { return item.element == species.element; });
                 elementCounts = &element->counts;
-                destinationIndex = 1 + static_cast<std::size_t>(std::distance(elements.begin(), element));
             }
             for (const auto &isotope : ibeamcore::resolved_isotopes(species)) {
                 if (isotope.fraction == 0)
@@ -866,7 +874,6 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                     TargetIsotope target{channel, species.concentration * isotope.fraction,
                                          channel.elastic(), {}, {}};
                     target.elementCounts = elementCounts;
-                    target.destinationIndex = destinationIndex;
                     if (target.elastic && foilStopsElastic)
                         continue;
                     if (target.elastic)
@@ -978,16 +985,19 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
         // integrals when the layer is thin.
         const double cutoff = settings.transport.cutoffKeV;
         const auto entry = table ? range_point(*table, cutoff, energy) : RangePoint{};
+        const auto perturbation = table ? table->perturbation : nullptr;
+        const auto preparedEntrance = perturbation
+            ? std::optional{perturbation->prepare({energy, incomingVariance, incomingThird, incomingFourth})}
+            : std::nullopt;
         const double normalizedEntryVariance = [&] {
             if (!table || !straggle)
                 return 0.;
             const double power = interpolate(table->stoppingPowers, entry);
             return incomingVariance / (power * power);
         }();
-        const bool correctSkew = table && asymmetric && !table->weakNoise[0].empty();
-        const double normalizedEntryThird = table && (electronicSkew || correctSkew)
+        const double normalizedEntryThird = table && asymmetric
             ? incomingThird / cube(interpolate(table->stoppingPowers, entry)) : 0.;
-        const double fourthRate = carries_fourth(settings) && settings.straggling.model != StragglingModel::none
+        const double fourthRate = carries_fourth(settings) && electronicSkew
             ? electronic_fourth_loss_per_energy_squared(layer, projectile) : 0.;
         const double normalizedEntryFourth = [&] {
             if (!table || table->fourthIntegral.empty())
@@ -1097,7 +1107,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                 incomingPower = interpolate(table->stoppingPowers, final);
                 endVariance = incomingPower * incomingPower *
                     (normalizedEntryVariance + std::max(0., integral_difference(table->varianceIntegral, entry, final)));
-                if (electronicSkew || correctSkew)
+                if (asymmetric)
                     endThird = cube(incomingPower) *
                         (normalizedEntryThird - (table->thirdIntegral.empty()
                             ? 0. : integral_difference(table->thirdIntegral, entry, final)));
@@ -1106,13 +1116,13 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                     endFourth = power2 * power2 *
                         (normalizedEntryFourth + integral_difference(table->fourthIntegral, entry, final));
                 }
-                if (aboveCutoff && !table->weakNoise[0].empty()) {
-                    const auto correction = weak_noise_correction(table->weakNoise, table->varianceIntegral,
-                        entry, final, normalizedEntryVariance, incomingPower, correctSkew);
-                    const double candidate = end + correction.mean;
-                    if (candidate > cutoff && candidate < faceEnergy) {
-                        endFaceEnergy = candidate;
-                        endThird += correction.third;
+                if (aboveCutoff && preparedEntrance) {
+                    const auto moments = perturbation->between(*preparedEntrance, end);
+                    if (usable_perturbation(moments)) {
+                        endVariance = moments.variance;
+                        endThird = moments.third;
+                        endFourth = moments.fourth;
+                        endFaceEnergy = std::clamp(moments.mean, cutoff, faceEnergy);
                     }
                 }
             } else if (!table && aboveCutoff) {
@@ -1121,7 +1131,7 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
                 if (straggle)
                     endVariance = propagated_variance(settings, projectile, layer, incomingVariance,
                         power, energy, end, distance, incomingRate, incomingPower) + addPoreVariance(end, distance);
-                if (electronicSkew)
+                if (asymmetric)
                     endThird = propagate_third(incomingThird, thirdRate, energy, end, distance, power, incomingPower);
                 if (carries_fourth(settings)) {
                     const double ratio = power > 0. ? incomingPower / power : 1.;
@@ -1184,9 +1194,6 @@ void simulate_measurement(const IBeamEngine &simulator, const CalculationSetting
     flush_detector(simulator, settings, path);
     probedDepth = completedDepth;
     for (auto &element : elements) {
-        const auto size = element.counts.size();
-        for (std::size_t channel = 0; channel < size; ++channel)
-            output.counts[channel] += element.counts[channel];
         element.counts.resize(output.counts.size());
     }
     if (!deferPileup)
@@ -1604,7 +1611,8 @@ double visible_brick_yield(const Ejectile &job, double surviving, double crossin
 }
 
 void deposit_detector(const CalculationSettings &settings, const CollisionPath &path,
-                      const DetectorContribution &contribution) {
+                      const DetectorContribution &contribution,
+                      std::span<const DetectorElementShare> shares = {}) {
     const auto [destination, mean, variance, yield, third, fourth] = contribution;
     const auto &response = settings.detectorResponse;
     const double detectedVariance = variance + path.detectorSigma * path.detectorSigma;
@@ -1641,22 +1649,28 @@ void deposit_detector(const CalculationSettings &settings, const CollisionPath &
     }
     const double linearSpacing = path.calibration.calibrationQuadratic == 0
         ? path.calibration.calibrationLinear : 0.;
-    auto &counts = destination ? *destination : path.output.counts;
-    if (counts.size() != path.output.counts.size())
-        counts.resize(path.output.counts.size());
-    if (mixtureMatched) {
-        for (std::size_t component = 0; component < mixture.weights.size(); ++component)
-            if (mixture.weights[component] > 0.)
-                detector_response::accumulate(path.work.edges, counts, mean + mixture.centers[component],
-                    mean + mixture.centers[component], mixture.sigmas[component], yield * mixture.weights[component],
-                    response.evaluation == GaussianEvaluation::lookup, linearSpacing);
-    } else if (skewed)
-        detector_response::accumulate_asymmetric(path.work.edges, counts, mean, mean, shape, yield,
-                                             settings.detectorResponse.evaluation == GaussianEvaluation::lookup,
-                                             linearSpacing);
-    else
-        detector_response::accumulate(path.work.edges, counts, mean, mean, sigma, yield,
-                                      settings.detectorResponse.evaluation == GaussianEvaluation::lookup, linearSpacing);
+    const auto render = [&](ibeamcore::Counts &counts, double mass) {
+        if (counts.size() != path.output.counts.size())
+            counts.resize(path.output.counts.size());
+        const bool lookup = response.evaluation == GaussianEvaluation::lookup;
+        if (mixtureMatched) {
+            for (std::size_t component = 0; component < mixture.weights.size(); ++component)
+                if (mixture.weights[component] > 0.)
+                    detector_response::accumulate(path.work.edges, counts, mean + mixture.centers[component],
+                        mean + mixture.centers[component], mixture.sigmas[component],
+                        mass * mixture.weights[component], lookup, linearSpacing);
+        } else if (skewed)
+            detector_response::accumulate_asymmetric(path.work.edges, counts, mean, mean, shape, mass,
+                                                     lookup, linearSpacing);
+        else
+            detector_response::accumulate(path.work.edges, counts, mean, mean, sigma, mass,
+                                          lookup, linearSpacing);
+    };
+    render(path.output.counts, yield);
+    if (destination)
+        render(*destination, yield);
+    for (const auto &share : shares)
+        render(*share.destination, share.yield);
 }
 
 void deposit_ejectile(const CalculationSettings &settings, const Ejectile &job,
@@ -1693,17 +1707,30 @@ void deposit_ejectile(const CalculationSettings &settings, const Ejectile &job,
         const double scaled = std::scalbn(detectedVariance, -2 * widthOctave);
         widthClass += (scaled >= 1.5874010519681994) + (scaled >= 2.5198420997897464);
     }
-    const DetectorGroupKey key{job.target->destinationIndex, energyBin, widthClass};
+    // An elemental breakdown must use exactly the same response groups as
+    // the total. Attribute each group by the yields of its contributors.
+    const DetectorGroupKey key{energyBin, widthClass};
     const auto add = [&](auto &groups) {
         const auto index = path.work.detectorGroupIndex.find_or_add(key, groups.size());
         const bool inserted = index == groups.size();
         if (inserted)
-            groups.push_back({contribution, (energyBin + .5) * groupWidth});
+            groups.push_back({{nullptr, mean, variance, yield, third, fourth}, (energyBin + .5) * groupWidth});
+        if (contribution.destination) {
+            auto &elementShares = path.work.detectorElementShares;
+            if (index >= elementShares.size())
+                elementShares.resize(index + 1);
+            auto &shares = elementShares[index];
+            const auto found = std::ranges::find(shares, contribution.destination, &DetectorElementShare::destination);
+            if (found != shares.end())
+                found->yield += yield;
+            else
+                shares.push_back({contribution.destination, yield});
+        }
         auto &group = groups[index];
         group.mixed = !inserted;
         group.moments.add(yield, mean - group.center, variance, third, fourth);
     };
-    switch (settings.transport.cumulantMaxOrder) {
+    switch (settings.spectrum_cumulant_order()) {
     case 2: add(path.work.detectorGroups2); break;
     case 3: add(path.work.detectorGroups3); break;
     case 4: add(path.work.detectorGroups4); break;
@@ -1718,16 +1745,20 @@ void flush_detector(const IBeamEngine &simulator, const CalculationSettings &set
         deposit_detector(settings, path, contribution);
     }
     const auto flush = [&](const auto &groups) {
-        for (const auto &group : groups) {
+        const auto shares = std::span(path.work.detectorElementShares);
+        for (std::size_t slot = 0; slot < groups.size(); ++slot) {
+            const auto &group = groups[slot];
+            const auto elementShares = slot < shares.size()
+                ? std::span<const DetectorElementShare>(shares[slot]) : std::span<const DetectorElementShare>{};
             if ((index++ % 256 == 0) && simulator.stopped())
                 throw std::runtime_error("simulation cancelled");
             if (!group.mixed) {
-                deposit_detector(settings, path, group.initial);
+                deposit_detector(settings, path, group.initial, elementShares);
                 continue;
             }
             const auto moments = group.moments.cumulants(group.center);
             deposit_detector(settings, path, {group.initial.destination, moments.mean, moments.variance,
-                group.moments.mass, moments.third, moments.fourth});
+                group.moments.mass, moments.third, moments.fourth}, elementShares);
         }
     };
     flush(path.work.detectorGroups2);
@@ -1830,7 +1861,7 @@ void deposit_cumulant_segment(const CalculationSettings &settings, const Ejectil
             deposit_ejectile(settings, job, state.mean, state.variance, moments.mass, state.third, state.fourth);
         }
     };
-    switch (settings.transport.cumulantMaxOrder) {
+    switch (settings.spectrum_cumulant_order()) {
     case 2: deposit.template operator()<2>(); break;
     case 3: deposit.template operator()<3>(); break;
     case 4: deposit.template operator()<4>(); break;
@@ -1915,7 +1946,7 @@ bool render_smooth_weighted_brick(const IBeamEngine &simulator, const Calculatio
     const auto &path = *brick.path;
     const auto &target = *job.target;
     const auto *surface = target.weightingLookup[job.branch];
-    const auto order = settings.transport.cumulantMaxOrder;
+    const auto order = settings.spectrum_cumulant_order();
     const auto schedule = surface ? std::span<const reaction_moments::ReactionSegment>(surface->schedule)
                                   : std::span<const reaction_moments::ReactionSegment>{};
     const double cutoff = settings.transport.cutoffKeV;
@@ -2046,7 +2077,7 @@ void render_weighted_brick(const IBeamEngine &simulator, const CalculationSettin
         }
         for (unsigned branch = 0; branch < branches; ++branch) {
             Ejectile job{&brick, &target, target.elastic ? target.atOneKeV.values[branch] : KinematicSolution{}, branch};
-            const auto order = settings.transport.cumulantMaxOrder;
+            const auto order = settings.spectrum_cumulant_order();
             NativeWeightTrial trial;
             if (brick.pieces.empty() && render_smooth_weighted_brick<scatter>(simulator, settings, job,
                                                                              &trial))
@@ -2349,22 +2380,18 @@ IBeamEngine::IBeamEngine(CalculationSettings settings, std::size_t workers,
         throw std::invalid_argument("dual scattering is not implemented");
     if (settings_.scattering.smallAngleModel != SmallAngleScatteringModel::none && !settings_.stopping.electronic)
         throw std::invalid_argument("small-angle multiple scattering requires a stopping-power provider");
-    if (settings_.transport.cumulantMaxOrder < 2 || settings_.transport.cumulantMaxOrder > 4)
-        throw std::invalid_argument("cumulant order must be 2, 3 or 4");
+    if (settings_.transport.retainedCumulants == 1 || settings_.transport.retainedCumulants > 4)
+        throw std::invalid_argument("retained cumulants must be Auto (0), 2, 3 or 4");
     if (settings_.detectorResponse.reconstruction == SpectrumReconstruction::gaussian_mixture &&
-        settings_.transport.cumulantMaxOrder < 3)
+        settings_.spectrum_cumulant_order() < 3)
         throw std::invalid_argument("Gaussian mixture reconstruction requires at least third-order cumulant transport");
-    const auto order = settings_.transport.deviationApproximationOrder;
-    if (order != DeviationApproximationOrder::linear && order != DeviationApproximationOrder::quadratic)
-        throw std::invalid_argument("invalid deviation approximation order");
     if (!(settings_.crossSection.reactionSamplingTolerance >= 0. &&
           settings_.crossSection.reactionSamplingTolerance <= 1.))
         throw std::invalid_argument("reaction sampling tolerance must be in [0,1]");
     if (!(settings_.crossSection.weightingTolerance >= 0. && settings_.crossSection.weightingTolerance <= 1.))
         throw std::invalid_argument("cross-section weighting tolerance must be in [0,1]");
     const auto &response = settings_.detectorResponse;
-    if (response.reconstruction != SpectrumReconstruction::automatic &&
-        response.reconstruction != SpectrumReconstruction::gaussian &&
+    if (response.reconstruction != SpectrumReconstruction::gaussian &&
         response.reconstruction != SpectrumReconstruction::two_piece_normal &&
         response.reconstruction != SpectrumReconstruction::gaussian_mixture)
         throw std::invalid_argument("invalid spectrum reconstruction");
@@ -2684,7 +2711,7 @@ std::string IBeamEngine::provenance() const {
                   ";stopping=" + (settings_.stopping.electronic ? settings_.stopping.electronic->provenance() : "none") +
                   ";channels=" + std::to_string(settings_.channels) +
                   ";cutoff=" + std::to_string(settings_.transport.cutoffKeV) +
-                  ";deviation-approximation-order=" + std::to_string(static_cast<int>(settings_.transport.deviationApproximationOrder)) +
+                  ";cumulant-perturbation-order=" + std::to_string(settings_.transport.cumulantPerturbationOrder) +
                   ";incident-step-mode=" + (settings_.transport.incident.mode == StepMode::adaptive ? "adaptive" : "fixed") +
                   ";incident-step=" + std::to_string(settings_.transport.incident.energy_loss_kev()) +
                   ";outgoing-step=" + std::to_string(settings_.transport.outgoing.energy_loss_kev()) +
@@ -2692,7 +2719,7 @@ std::string IBeamEngine::provenance() const {
                   ";reaction-sampling-tolerance=" + std::to_string(settings_.crossSection.reactionSamplingTolerance) +
                   ";weighting-tolerance=" + std::to_string(settings_.crossSection.weightingTolerance) +
                   ";reuse-rutherford-quadratics=" + std::to_string(settings_.crossSection.reuseRutherfordQuadratics) +
-                  ";cumulant-order=" + std::to_string(settings_.transport.cumulantMaxOrder) +
+                  ";retained-cumulants=" + std::to_string(settings_.spectrum_cumulant_order()) +
                   ";microscopic-third-rate=" + std::to_string(static_cast<int>(settings_.transport.microscopicThirdRate)) +
                   ";spectrum-reconstruction=" + std::to_string(static_cast<int>(settings_.detectorResponse.reconstruction)) +
                   ";spectrum-assembly=" + std::to_string(static_cast<int>(settings_.detectorResponse.assembly)) +

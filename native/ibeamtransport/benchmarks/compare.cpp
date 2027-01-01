@@ -1,4 +1,5 @@
 #include <ibeamtransport/transport.h>
+#include <ibeamtransport/runge_kutta.h>
 
 #include <chrono>
 #include <iomanip>
@@ -175,6 +176,126 @@ void check(bool condition, const char *why) {
 }
 
 void analytic_checks() {
+    const MomentRates constantRates = [](double) { return Rates{2., {4., 0., 0.}}; };
+    const DifferentiableMomentRates constantDerivatives = [&](double energy) {
+        return DifferentiableRates{constantRates(energy), 0., 0., 0.};
+    };
+    for (unsigned order : {0u, 1u}) {
+        const auto result = propagate_cumulants_rk({50., 0., 0., 0.}, 3., order, constantDerivatives).value();
+        check(std::abs(result.mean - 44.) < 1e-12 && std::abs(result.variance - 12.) < 1e-12 &&
+              result.third == 0., "Cash–Karp cumulants with constant rates");
+    }
+    const auto points = propagate_three_point_rk({50., 50., 50.}, 3., constantRates).value();
+    const double half = std::sqrt(24. * std::log(2.));
+    check(std::abs(points.mode - 44.) < 1e-12 && std::abs(points.lower - 44. + half) < 1e-12 &&
+          std::abs(points.upper - 44. - half) < 1e-12, "three-point Gaussian broadening with constant rates");
+
+    // With constant drift and affine diffusion, the exact hierarchy has
+    // C_n' = n(n-1) b C_(n-1)/2 for n >= 3.
+    constexpr double slope = .1, initialEnergy = 30., thickness = 10.;
+    const CumulantPerturbationTable hierarchy({5., .02, 1500}, 6, 8,
+        [](double energy, std::span<double> rates) {
+            std::ranges::fill(rates, 0.);
+            rates[0] = 2. + slope * energy;
+            return 1.;
+        });
+    std::array<double, 8> higherMoments{initialEnergy};
+    check(hierarchy.propagate(higherMoments, thickness, higherMoments), "higher-order perturbation query");
+    check(std::abs(higherMoments[0] - 20.) < 1e-10, "perturbation reference energy");
+    double leading = 2. + slope * initialEnergy, next = -slope / 2.;
+    for (unsigned n = 2; n <= higherMoments.size(); ++n) {
+        const double expected = leading * std::pow(thickness, n - 1) + next * std::pow(thickness, n);
+        check(std::abs(higherMoments[n - 1] / expected - 1.) < 1e-4, "affine diffusion cumulant hierarchy");
+        leading *= (n + 1) * slope / 2.;
+        next *= n * slope / 2.;
+    }
+    const CumulantPerturbationTable nonlinearVariance({5., .02, 1500}, 2, 4,
+        [](double energy, std::span<double> rates) {
+            std::ranges::fill(rates, 0.);
+            rates[0] = .01 * energy * energy;
+            return 1.;
+        });
+    const Cumulants entrance{30., 0., 0., 0.};
+    const auto nonlinear = nonlinearVariance.propagate(entrance, 10.).value();
+    const auto prepared = nonlinearVariance.between(nonlinearVariance.prepare(entrance), 20.);
+    const double leadingVariance = .01 * (9000. - 3000. + 1000. / 3.);
+    const double varianceCorrection = .0001 * (45000. - 10000. + 10000. / 12.);
+    check(std::abs(nonlinear.variance - leadingVariance - varianceCorrection) < 1e-4 &&
+          std::abs(nonlinear.variance - prepared.variance) < 1e-10 &&
+          std::abs(nonlinear.fourth - prepared.fourth) < 1e-8, "second-order variance and prepared endpoints");
+
+    // Independently integrate the manuscript's first-order equations in depth.
+    constexpr EnergyGrid firstGrid{5., .0125, 2400};
+    const auto firstRates = [](double energy, std::span<double> g) {
+        g[0] = .25 + .002 * energy;
+        g[1] = -.001 * energy;
+        g[2] = .0005 * energy;
+        return .7 + .0007 * energy * energy;
+    };
+    const CumulantPerturbationTable generalFirst(firstGrid, 1, 3, firstRates);
+    const CumulantPerturbationTable leadingFirst(firstGrid, 0, 3,
+        [&](double energy, std::span<double> g) {
+            std::array<double, 3> rates{};
+            const double stopping = firstRates(energy, rates);
+            std::copy_n(rates.begin(), g.size(), g.begin());
+            return stopping;
+        });
+    const auto derivative = [&](const std::array<double, 7> &state) {
+        const auto [e, v, t, f, mean1, v1, t1] = state;
+        std::array<double, 3> g{};
+        const double stopping = firstRates(e, g);
+        const double slope = .0014 * e;
+        return std::array{
+            -stopping, -2. * slope * v + g[0], -3. * slope * t + g[1], -4. * slope * f + g[2],
+            -slope * mean1 - .0007 * v,
+            -2. * slope * v1 - .0014 * t,
+            -3. * slope * t1 + .006 * v - .0021 * (f + 2. * v * v)
+        };
+    };
+    constexpr Cumulants entry{30., .75, .3, .12};
+    constexpr double path = 3.2;
+    std::array<double, 7> integrated{entry.mean, entry.variance, entry.third, entry.fourth};
+    constexpr int steps = 400;
+    constexpr double h = path / steps;
+    const auto advance = [](auto state, const auto &slope, double step) {
+        for (std::size_t i = 0; i < state.size(); ++i)
+            state[i] += step * slope[i];
+        return state;
+    };
+    for (int step = 0; step < steps; ++step) {
+        const auto k1 = derivative(integrated);
+        const auto k2 = derivative(advance(integrated, k1, h / 2.));
+        const auto k3 = derivative(advance(integrated, k2, h / 2.));
+        const auto k4 = derivative(advance(integrated, k3, h));
+        for (std::size_t i = 0; i < integrated.size(); ++i)
+            integrated[i] += h / 6. * (k1[i] + 2. * k2[i] + 2. * k3[i] + k4[i]);
+    }
+    const auto generalResult = generalFirst.propagate(entry, path).value();
+    const auto leadingResult = leadingFirst.propagate(entry, path).value();
+    const auto firstPrepared = generalFirst.between(generalFirst.prepare(entry), integrated[0]);
+    const auto firstBetween = generalFirst.between(entry, integrated[0]);
+    check(std::abs(generalResult.mean - integrated[0] - integrated[4]) < 1e-6 &&
+          std::abs(generalResult.variance - integrated[1] - integrated[5]) < 1e-6 &&
+          std::abs(generalResult.third - integrated[2] - integrated[6]) < 1e-6 &&
+          generalResult.fourth == 0. && leadingResult.fourth == 0. &&
+          std::abs(leadingResult.third - integrated[2]) < 1e-6 &&
+          std::abs(firstPrepared.third - firstBetween.third) < 1e-12,
+          "operator expansion reproduces directly integrated cumulants with independent K and N");
+
+    const CumulantPerturbationTable jumps({5., .25, 120}, 0, 8, [](double, std::span<double> rates) {
+        double rate = .25;
+        for (auto &moment : rates) {
+            moment = rate;
+            rate *= -.5;
+        }
+        return 1.;
+    });
+    const std::array mono{30.};
+    check(jumps.propagate(mono, 10., higherMoments), "higher-order jump rates");
+    for (unsigned n = 2; n <= higherMoments.size(); ++n)
+        check(std::abs(higherMoments[n - 1] - 2.5 * std::pow(-.5, n - 2)) < 1e-10,
+              "constant signed jump rates integrate exactly");
+
     const CollisionKernel constant = [](double energy, std::vector<Collision> &out) {
         out = {{std::min(1., energy), 2., energy <= 1.}};
     };

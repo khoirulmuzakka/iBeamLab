@@ -8,6 +8,15 @@ The module follows [the transport reference](../../fast_stochastic_energy_transp
 | --- | --- |
 | `FullEnergyBins` | Full state-dependent gain?loss equation on physical-energy cells, propagated by sparse uniformization. The last state holds absorbed mass. Accuracy depends on energy binning, kernel quadrature, and solver tolerance. |
 | `CumulantTable` | Cumulative second through fourth cumulants. `reconstruct` optionally produces a positive common-width Gaussian mixture, with a Gaussian fallback flagged when the higher orders cannot be matched. |
+| `CumulantPerturbationTable` | Operator expansion with independent perturbation order K and retained count N. Its span interface reads up to N+K input cumulants and returns up to N output cumulants. The rate provider supplies signed rates from g? through g_(N+K). |
+
+`CumulantPerturbationTable` takes a provider that returns positive stopping power
+and fills the signed rates from `g_2` through `g_(k+2)`. For a diffusion model,
+the provider fills the higher rates with zero. Preparation generates and integrates
+only the populated polynomial coefficients. Warm queries use the range lookup
+and endpoint differences. The method uses parity-compatible entrance data and
+requires smooth rates and sufficient grid resolution for their derivatives. Table
+construction cost and storage increase with the retained perturbation order.
 
 A collision provider supplies weighted transfers at a requested energy. For a continuous kernel, refine the transfer quadrature independently of the transport grids. The full solver uses midpoint source-energy quadrature and finite-volume overlap for each discrete transfer. Mark explicitly absorbing collisions with `Collision::stops`. Cumulant transport requires positive stopping along the reference trajectory. It signals when that trajectory reaches the table minimum, though the distribution can reach zero energy earlier.
 
