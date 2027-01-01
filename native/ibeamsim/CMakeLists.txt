@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(iBeamSim VERSION 1.1.1 LANGUAGES CXX)
+    project(iBeamSim VERSION 1.2.0 LANGUAGES CXX)
     include(CTest)
 endif()
 

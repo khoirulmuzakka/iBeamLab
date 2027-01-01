@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(iBeamLab VERSION 1.1.1
+project(iBeamLab VERSION 1.2.0
     DESCRIPTION "A unified framework for ion-beam simulation and analysis, ML model training, and deployment in Python and C++"
     HOMEPAGE_URL "https://github.com/khoirulmuzakka/ibeamlab"
     LANGUAGES CXX)
